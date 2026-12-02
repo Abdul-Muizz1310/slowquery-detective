@@ -1,4 +1,10 @@
 version: 2
+
+# Alerts only (owner ruling, 2026-12-02): Dependabot raises security alerts and never opens PRs.
+# open-pull-requests-limit: 0 on every ecosystem stops version-update PRs, and Dependabot
+# security updates are disabled in the repository settings. Vulnerabilities surface as
+# Dependabot alerts; updates are applied by hand. The groups and ignores below are kept
+# as documented constraints in case PRs are ever turned back on.
 updates:
   # Pin-bump the actions used by ci.yml / publish.yml.
   # astral-sh/setup-uv stopped publishing major tags at v8 (immutable releases
@@ -8,7 +14,7 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "chore"
 
@@ -19,7 +25,7 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 0
     # This is a published library: a raised floor in pyproject.toml narrows
     # what downstream users can resolve. `widen` only ever moves the lock, or
     # an upper bound when a cap excludes the new release (e.g. uv_build).
