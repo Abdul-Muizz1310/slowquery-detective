@@ -36,29 +36,30 @@ StatementKind = Literal["select", "insert", "update", "delete", "merge", "utilit
 # placeholders).
 _WS = "ws"
 _LIT = "lit"
-_NEWLINE_WS = "nl"  # whitespace that holds a newline (adjacent strings merge across it)
 _QID = "qid"
 _WORD = "word"
 _OP = "op"
 _PUNCT = "punct"
 _CAST = "cast"
 _TYPE = "type"
-_STR = "str"  # string literal, kept distinct from ``lit`` only to merge adjacent strings
 _NUM = "num"
 
 _WS_RE = re.compile(r"[ \t\n\r\f\v\x00]+")
 _WORD_RE = re.compile(r"[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_$\u0080-\U0010ffff]*")
 _NUMBER_RE = re.compile(
     r"0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+"
-    r"|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?"
+    r"|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?"
 )
 _DOLLAR_TAG_RE = re.compile(r"\$([A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_\u0080-\U0010ffff]*)?\$")
-_DOLLAR_PARAM_RE = re.compile(r"\$\d+")
+_DOLLAR_PARAM_RE = re.compile(r"\$[0-9]+")
 _PCT_NAMED_RE = re.compile(r"%\(\w+\)s")
 _COLON_NAME_RE = re.compile(r":[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_\u0080-\U0010ffff]*")
 _OP_CHARS: Final = "+-*/<>=~!@#%^&|`"
+# A run holding one of these keeps its trailing sign; otherwise the sign splits off.
+_OP_SPECIAL: Final = "~!@#%^&|`?"
+_IDENT_RUN_RE = re.compile(r"[A-Za-z0-9_$\u0080-\U0010ffff]*")
 _IDENT_CHAR_RE = re.compile(r"[A-Za-z0-9_$\u0080-\U0010ffff]")
-_INT_RE = re.compile(r"\d+")
+_INT_RE = re.compile(r"[0-9]{1,5}")  # longer integers are scrubbed (spec 6.2, rule 3)
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _FIRST_WORD_RE = re.compile(r"[a-z_]+")
 
@@ -98,6 +99,42 @@ def _scan_quoted(s: str, i: int, quote: str, backslash: bool) -> int:
     return -1
 
 
+def _continuation(s: str, j: int) -> int:
+    """Return the index of the quote that continues a string ending at ``j``, or ``-1``.
+
+    A string continues across a gap of whitespace and ``--`` comments that holds
+    a newline. Block comments end the gap. The continuation keeps the first
+    segment's escape mode, as the Postgres lexer does.
+    """
+    n = len(s)
+    k = j
+    newline = False
+    while k < n:
+        c = s[k]
+        if c in "\n\r":
+            newline = True
+            k += 1
+        elif c in " \t\f\v\x00":
+            k += 1
+        elif c == "-" and s.startswith("--", k):
+            while k < n and s[k] not in "\n\r":
+                k += 1
+        else:
+            break
+    return k if newline and k < n and s[k] == "'" else -1
+
+
+def _scan_string(s: str, i: int, backslash: bool) -> int:
+    """Return the index after a quoted string and its continuations, or ``-1`` when unterminated."""
+    j = _scan_quoted(s, i, "'", backslash)
+    while j >= 0:
+        k = _continuation(s, j)
+        if k < 0:
+            break
+        j = _scan_quoted(s, k, "'", backslash)
+    return j
+
+
 def _scan_block_comment(s: str, i: int) -> int:
     """Return the index after a nested block comment, or ``-1`` when unterminated."""
     depth = 1
@@ -119,7 +156,7 @@ def _scan_block_comment(s: str, i: int) -> int:
 
 
 def _tokenize(s: str) -> list[_Tok]:
-    """One left-to-right pass. Literals become ``_LIT`` or ``_STR`` tokens with no text."""
+    """One left-to-right pass. Every literal becomes a ``_LIT`` token."""
     toks: list[_Tok] = []
     n = len(s)
     i = 0
@@ -127,8 +164,7 @@ def _tokenize(s: str) -> list[_Tok]:
         c = s[i]
         m = _WS_RE.match(s, i)
         if m:
-            text = m.group()
-            toks.append((_NEWLINE_WS if "\n" in text else _WS, " "))
+            toks.append((_WS, " "))
             i = m.end()
             continue
         if c == "-" and s.startswith("--", i):
@@ -148,8 +184,8 @@ def _tokenize(s: str) -> list[_Tok]:
                 i = j
             continue
         if c == "'":
-            j = _scan_quoted(s, i, "'", False)
-            toks.append((_STR, "?"))
+            j = _scan_string(s, i, False)
+            toks.append((_LIT, "?"))
             i = n if j < 0 else j
             continue
         if c == '"':
@@ -170,7 +206,7 @@ def _tokenize(s: str) -> list[_Tok]:
             m = _DOLLAR_TAG_RE.match(s, i)
             if m:
                 close = s.find(m.group(), m.end())
-                toks.append((_STR, "?"))
+                toks.append((_LIT, "?"))
                 i = n if close < 0 else close + len(m.group())
                 continue
             toks.append((_PUNCT, "$"))
@@ -200,12 +236,27 @@ def _tokenize(s: str) -> list[_Tok]:
             toks.append((_PUNCT, ":"))
             i += 1
             continue
-        if c.isdigit() or (c == "." and i + 1 < n and s[i + 1].isdigit()):
-            # ``str.isdigit`` accepts non-ASCII digits; those are word characters.
-            m = _NUMBER_RE.match(s, i)
-            if m and m.end() > i and not (prev and _IDENT_CHAR_RE.match(prev)):
+        if c.isdigit() and not c.isascii():
+            # A non-ASCII digit never starts an identifier: fold it as number junk.
+            m = _IDENT_RUN_RE.match(s, i)
+            if m:
                 toks.append((_NUM, m.group()))
                 i = m.end()
+                continue
+        dot_is_qualifier = bool(toks) and (
+            toks[-1][0] in (_WORD, _QID) or toks[-1] in ((_PUNCT, ")"), (_PUNCT, "]"))
+        )
+        if c in "0123456789" or (
+            c == "." and i + 1 < n and s[i + 1] in "0123456789" and not dot_is_qualifier
+        ):
+            m = _NUMBER_RE.match(s, i)
+            if m and m.end() > i:
+                # Identifier characters glued to a number fold into it, so no
+                # digit is ever written out (Postgres calls this integer_junk).
+                junk = _IDENT_RUN_RE.match(s, m.end())
+                end = junk.end() if junk else m.end()
+                toks.append((_NUM, s[i:end]))
+                i = end
                 continue
         m = _WORD_RE.match(s, i)
         if m:
@@ -213,13 +264,13 @@ def _tokenize(s: str) -> list[_Tok]:
             end = m.end()
             low = word.lower()
             if len(word) == 1 and low in _STRING_PREFIXES and s.startswith("'", end):
-                j = _scan_quoted(s, end, "'", low == "e")
-                toks.append((_STR, "?"))
+                j = _scan_string(s, end, low == "e")
+                toks.append((_LIT, "?"))
                 i = n if j < 0 else j
                 continue
             if len(word) == 1 and low == "u" and s.startswith("&'", end):
-                j = _scan_quoted(s, end + 1, "'", False)
-                toks.append((_STR, "?"))
+                j = _scan_string(s, end + 1, False)
+                toks.append((_LIT, "?"))
                 i = n if j < 0 else j
                 continue
             if len(word) == 1 and low == "u" and s.startswith('&"', end):
@@ -238,45 +289,21 @@ def _tokenize(s: str) -> list[_Tok]:
             j = i + 1
             while j < n and s[j] in _OP_CHARS and not s.startswith(("--", "/*"), j):
                 j += 1
-            toks.append((_OP, s[i:j]))
-            i = j
+            run = s[i:j]
+            if len(run) > 1 and not any(ch in _OP_SPECIAL for ch in run):
+                run = run.rstrip("+-") or run[0]  # keep one character at least
+            toks.append((_OP, run))
+            i += len(run)
             continue
         toks.append((_PUNCT, c))
         i += 1
     return toks
 
 
-def _merge_adjacent_strings(toks: list[_Tok]) -> list[_Tok]:
-    """Two strings separated only by whitespace that holds a newline become one."""
-    out: list[_Tok] = []
-    i = 0
-    n = len(toks)
-    while i < n:
-        kind, text = toks[i]
-        if kind == _STR:
-            out.append((_LIT, text))
-            j = i + 1
-            while True:
-                k = j
-                saw_newline = False
-                while k < n and toks[k][0] in (_WS, _NEWLINE_WS):
-                    saw_newline = saw_newline or toks[k][0] == _NEWLINE_WS
-                    k += 1
-                if saw_newline and k < n and toks[k][0] == _STR:
-                    j = k + 1
-                else:
-                    break
-            i = j
-            continue
-        out.append((kind, text))
-        i += 1
-    return out
-
-
 def _sig(toks: list[_Tok], i: int) -> int:
     """Index of the first non-whitespace token at or after ``i`` (``len`` when none)."""
     n = len(toks)
-    while i < n and toks[i][0] in (_WS, _NEWLINE_WS):
+    while i < n and toks[i][0] in (_WS,):
         i += 1
     return i
 
@@ -395,7 +422,7 @@ def _transform(toks: list[_Tok]) -> list[_Tok]:
     i = 0
     while i < n:
         kind, text = toks[i]
-        if kind in (_WS, _NEWLINE_WS):
+        if kind in (_WS,):
             i += 1
             continue
         if kind == _CAST:
@@ -440,6 +467,51 @@ def _transform(toks: list[_Tok]) -> list[_Tok]:
             out.append((_LIT, "?"))
         else:
             out.append((kind, text))
+        i += 1
+    return out
+
+
+def _set_value_start(toks: list[_Tok], i: int) -> int:
+    """For ``set [local|session] name[.name] (to|=)`` at ``i``, return the first value index, else ``-1``."""
+    n = len(toks)
+    if i >= n or toks[i] != (_WORD, "set"):
+        return -1
+    starts = [i + 1]
+    if i + 1 < n and toks[i + 1] in ((_WORD, "local"), (_WORD, "session")):
+        starts.append(i + 2)
+    for j in starts:
+        while j < n and toks[j][0] in (_WORD, _QID):
+            j += 1
+            if j + 1 < n and toks[j] == (_PUNCT, ".") and toks[j + 1][0] in (_WORD, _QID):
+                j += 1
+                continue
+            break
+        else:
+            continue
+        if j > starts[0] and j < n and toks[j] in ((_WORD, "to"), (_OP, "=")):
+            return j + 1
+    return -1
+
+
+def _scrub_set_values(toks: list[_Tok]) -> list[_Tok]:
+    """Replace the value part of each ``SET name TO|= value`` statement with ``?`` (spec 6.2)."""
+    out: list[_Tok] = []
+    n = len(toks)
+    i = 0
+    at_start = True
+    while i < n:
+        if at_start:
+            v = _set_value_start(toks, i)
+            if v >= 0:
+                out.extend(toks[i:v])
+                out.append((_LIT, "?"))
+                i = v
+                while i < n and toks[i] != (_PUNCT, ";"):
+                    i += 1
+                at_start = False
+                continue
+        at_start = toks[i] == (_PUNCT, ";")
+        out.append(toks[i])
         i += 1
     return out
 
@@ -572,7 +644,7 @@ def normalize(sql: str) -> Normalized:
     ``multi_statement`` is true when a ``;`` token is followed by another token.
     """
     truncated = len(sql) > MAX_INPUT_CHARS
-    toks = _collapse(_transform(_merge_adjacent_strings(_tokenize(sql[:MAX_INPUT_CHARS]))))
+    toks = _collapse(_scrub_set_values(_transform(_tokenize(sql[:MAX_INPUT_CHARS]))))
     while toks and toks[-1] == (_PUNCT, ";"):
         toks.pop()
     multi = any(t == (_PUNCT, ";") for t in toks)

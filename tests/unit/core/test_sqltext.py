@@ -20,7 +20,6 @@ from slowquery_detective.core.sqltext import (
     statement_kind,
 )
 
-
 ARABIC = chr(0x661) + chr(0x660)  # two Arabic-Indic digits
 
 
