@@ -236,6 +236,10 @@ _MODULE_EXTRA: dict[str, set[str]] = {
     "llm_explainer": {"httpx"},
 }
 
+# Core modules that import nothing but the standard library (spec 4.5 and the
+# privacy design: the tokenizer is the root of the no-literal promise).
+_STDLIB_ONLY: frozenset[str] = frozenset({"core.sqltext"})
+
 # Violations that exist today because this task moves code and does not edit
 # it. Each names the task that removes it. The test fails when an entry stops
 # being a violation, so the list only shrinks.
@@ -330,6 +334,9 @@ def _violations() -> tuple[set[tuple[str, str]], dict[str, set[str]]]:
         for target, _line in _scan(path):
             rel = _first_party(target)
             if rel is not None:
+                if module in _STDLIB_ONLY and rel != module:
+                    bad.add((module, target))
+                    continue
                 if rel == "":
                     bad.add((module, "slowquery_detective (root)"))
                     continue
@@ -347,6 +354,9 @@ def _violations() -> tuple[set[tuple[str, str]], dict[str, set[str]]]:
                 continue
             if top == PACKAGE:
                 bad.add((module, target))  # names a first-party module that does not exist
+                continue
+            if module in _STDLIB_ONLY:
+                bad.add((module, top))
                 continue
             allowed = _THIRD_PARTY[layer] | _MODULE_EXTRA.get(module, set())
             if top not in allowed:

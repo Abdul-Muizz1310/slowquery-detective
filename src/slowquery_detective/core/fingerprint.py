@@ -12,11 +12,49 @@ middleware never crashes on exotic SQL.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 
 import sqlglot
 from sqlglot import exp
+
+# Quiet parsing (spec 08, 7.1). sqlglot logs the raw statement when it falls
+# back to a Command or hits unsupported syntax. A filter on the ``sqlglot``
+# logger drops records emitted while the library itself parses; the host's own
+# sqlglot calls run with the flag unset and log as before.
+_QUIET: ContextVar[bool] = ContextVar("slowquery_quiet_parse", default=False)
+_FILTER_LOCK = threading.Lock()
+
+
+class _QuietFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not _QUIET.get()
+
+
+def _ensure_quiet_filter() -> None:
+    logger = sqlglot.logger  # the one logger every sqlglot module logs to
+    if any(isinstance(f, _QuietFilter) for f in logger.filters):
+        return
+    with _FILTER_LOCK:
+        if not any(isinstance(f, _QuietFilter) for f in logger.filters):
+            logger.addFilter(_QuietFilter())
+
+
+@contextmanager
+def quiet_parse() -> Iterator[None]:
+    """Run a library call into sqlglot without its log records (spec 08, 7.1)."""
+    _ensure_quiet_filter()
+    token = _QUIET.set(True)
+    try:
+        yield
+    finally:
+        _QUIET.reset(token)
+
 
 # Match SQL string literals (single-quoted, supporting ``''`` as an escaped
 # single quote), numeric literals, and bare keyword literals.
@@ -106,7 +144,8 @@ def _canonicalize_via_sqlglot(sql: str, dialect: str) -> str | None:
     swallowed so the caller can fall back to the regex path.
     """
     try:
-        tree = sqlglot.parse_one(sql, dialect=dialect)
+        with quiet_parse():
+            tree = sqlglot.parse_one(sql, dialect=dialect)
     except Exception:
         return None
 
@@ -150,7 +189,8 @@ def _canonicalize_via_sqlglot(sql: str, dialect: str) -> str | None:
             if expressions and all(isinstance(e, exp.Placeholder) for e in expressions):
                 in_node.set("expressions", [exp.Placeholder()])
 
-        return tree.sql(dialect=dialect, comments=False)
+        with quiet_parse():
+            return tree.sql(dialect=dialect, comments=False)
     except Exception:
         return None
 
