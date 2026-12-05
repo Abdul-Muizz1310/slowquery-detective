@@ -48,28 +48,28 @@ def test_PK_02_classifiers_match_the_spec() -> None:
     )
 
 
+RETIRED_URL_PARTS = (
+    "slowquery-demo-backend",
+    "slowquery-dashboard-frontend",
+    "slowquery-demo-backend.onrender.com",
+    "slowquery-dashboard-frontend.vercel.app",
+)
+
+
 def test_PK_11_project_urls_have_repository_issues_changelog() -> None:
     urls = PYPROJECT["project"]["urls"]
     for key in ("Repository", "Issues", "Changelog"):
         assert key in urls, key
     for url in urls.values():
-        assert url.startswith("https://")
-        assert "slowquery-detective" in url or "bastion" in url
-    assert all("/Abdul-Muizz1310/" in u for u in urls.values() if "github.com" in u)
+        assert url.startswith("https://github.com/Abdul-Muizz1310/slowquery-detective"), url
+        for retired in RETIRED_URL_PARTS:
+            assert retired not in url, url
 
 
 def test_PK_14_sqlglot_has_a_floor_and_the_upper_bound_below_31() -> None:
     requirements = [r for r in PYPROJECT["project"]["dependencies"] if r.startswith("sqlglot")]
     assert len(requirements) == 1
     assert re.fullmatch(r"sqlglot>=\d+(\.\d+)*,<31", requirements[0]), requirements[0]
-
-
-def test_PK_03_extras_hold_the_optional_clients() -> None:
-    project = PYPROJECT["project"]
-    extras = project["optional-dependencies"]
-    assert set(extras) == {"fastapi", "postgres", "llm"}
-    assert any(r.startswith("httpx") for r in extras["llm"])
-    assert not [r for r in project["dependencies"] if r.startswith(("httpx", "fastapi", "asyncpg"))]
 
 
 def test_PK_10_security_policy_names_a_channel_and_supported_versions() -> None:

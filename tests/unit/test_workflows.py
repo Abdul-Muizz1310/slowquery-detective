@@ -59,30 +59,42 @@ def test_PK_07_nightly_has_triggers_and_jobs() -> None:
     assert set(nightly["jobs"]) == {"slow", "highest", "postgres-versions"}
 
 
+def commands(job: str) -> list[str]:
+    steps = load("ci.yml")["jobs"][job]["steps"]
+    return [str(s["run"]).strip() for s in steps if "run" in s]
+
+
 def test_PK_09_build_job_smoke_tests_the_wheel() -> None:
     ci = load("ci.yml")
     assert set(ci["jobs"]) >= {"lint", "test", "integration", "lowest", "build"}
-    steps = "\n".join(str(s.get("run", "")) for s in ci["jobs"]["build"]["steps"])
-    assert "uv build" in steps
-    assert "fingerprint" in steps
-    assert "fastapi,postgres" in steps
-    assert ".dist-info/licenses/LICENSE" in steps
+    runs = commands("build")
+    assert "uv build" in runs
+    smoke = [r for r in runs if "fingerprint" in r]
+    assert len(smoke) == 1
+    script = smoke[0]
+    assert script.startswith("set -euo pipefail")
+    lines = [ln.strip() for ln in script.splitlines()]
+    assert not [ln for ln in lines if ln.startswith("#") and "fingerprint" in ln and "python" in ln]
+    assert any(ln.startswith("bare/bin/python") and "fingerprint" in ln for ln in lines)
+    assert any(ln.startswith("uv pip install") and "[fastapi,postgres]" in ln for ln in lines)
+    assert any(ln.startswith("full/bin/python") and "import install" in ln for ln in lines)
+    assert ".dist-info/licenses/LICENSE" in script
+    assert 'n.endswith("/LICENSE")' in script
 
 
 def test_PK_13_lint_job_runs_ruff_mypy_and_the_typed_consumer() -> None:
-    steps = "\n".join(str(s.get("run", "")) for s in load("ci.yml")["jobs"]["lint"]["steps"])
+    runs = commands("lint")
     for command in (
-        "ruff check .",
-        "ruff format --check .",
-        "mypy src/",
-        "mypy --strict tests/typing/consumer.py",
+        "uv run ruff check .",
+        "uv run ruff format --check .",
+        "uv run mypy src/",
+        "uv run mypy --strict tests/typing/consumer.py",
     ):
-        assert command in steps, command
+        assert command in runs, command
 
 
 def test_PK_04_lowest_job_resolves_lowest_direct() -> None:
-    steps = "\n".join(str(s.get("run", "")) for s in load("ci.yml")["jobs"]["lowest"]["steps"])
-    assert "--resolution lowest-direct" in steps
+    assert "uv sync --resolution lowest-direct --all-extras" in commands("lowest")
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
