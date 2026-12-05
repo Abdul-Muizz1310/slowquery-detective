@@ -35,7 +35,7 @@ from slowquery_detective.recorder import (
 from slowquery_detective.store import StoreWriter, to_datetime
 from slowquery_detective.tagging import spawn_untagged
 
-_LOG = logging.getLogger("slowquery.runtime")
+_LOG = logging.getLogger("slowquery_detective.runtime")
 
 FLUSH_INTERVAL_S: Final = 2.0
 SWEEP_INTERVAL_S: Final = 3_600.0

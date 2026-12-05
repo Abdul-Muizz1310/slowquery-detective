@@ -199,12 +199,12 @@ def test_16_hook_exception_does_not_poison_query(
 def test_17_fingerprint_raise_skips_sample(
     sync_engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import slowquery_detective.fingerprint as fp
+    import slowquery_detective.hooks as fp
 
     def _boom(*_: object, **__: object) -> tuple[str, str]:
         raise ValueError("pathological sql")
 
-    monkeypatch.setattr(fp, "fingerprint", _boom)
+    monkeypatch.setattr(fp, "_fingerprint", _boom)
     buf = RingBuffer()
     attach(sync_engine, buf)
     with sync_engine.connect() as conn:

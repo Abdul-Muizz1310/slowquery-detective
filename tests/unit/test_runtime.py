@@ -15,10 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import InMemoryStoreWriter, install
 from slowquery_detective.buffer import RingBuffer
+from slowquery_detective.core.rules import run_rules
 from slowquery_detective.explain import ExplainJob, ExplainWorker
 from slowquery_detective.hooks import Observation
 from slowquery_detective.recorder import Batch, Recorder
-from slowquery_detective.rules import run_rules
 from slowquery_detective.runtime import Runtime
 
 UNREACHABLE = "postgresql+asyncpg://u:p@127.0.0.1:1/db"
@@ -153,7 +153,7 @@ async def test_09_drops_are_logged_at_warning(
     rt = _runtime(engine)
     for i in range(10_001):
         rt.recorder.observe(f"{i:016x}", "select 1", 1.0, None)
-    with caplog.at_level(logging.WARNING, logger="slowquery.runtime"):
+    with caplog.at_level(logging.WARNING, logger="slowquery_detective.runtime"):
         await rt.flush()
     assert any("dropped" in r.getMessage() for r in caplog.records)
 
@@ -214,7 +214,7 @@ async def test_21_sweep_failure_is_logged_not_fatal(
             raise RuntimeError("sweep failed")
 
     rt = _runtime(engine, BadSweep())
-    with caplog.at_level(logging.ERROR, logger="slowquery.runtime"):
+    with caplog.at_level(logging.ERROR, logger="slowquery_detective.runtime"):
         await rt.start()
     assert any("sweep_failed" in r.getMessage() for r in caplog.records)
     assert rt.ready
@@ -269,7 +269,7 @@ async def test_27_flush_loop_survives_an_error(
         await real_flush()
 
     rt.flush = _flaky  # type: ignore[method-assign]
-    with caplog.at_level(logging.ERROR, logger="slowquery.runtime"):
+    with caplog.at_level(logging.ERROR, logger="slowquery_detective.runtime"):
         await rt.start()
         for _ in range(100):
             if calls["n"] >= 3:
@@ -293,7 +293,7 @@ async def test_27_stop_survives_failing_final_flush_and_on_stop(
 
     await rt.start()
     rt.flush = _bad_flush  # type: ignore[method-assign]
-    with caplog.at_level(logging.ERROR, logger="slowquery.runtime"):
+    with caplog.at_level(logging.ERROR, logger="slowquery_detective.runtime"):
         await rt.stop()
     messages = {r.getMessage() for r in caplog.records}
     assert {"slowquery.runtime.final_flush_failed", "slowquery.runtime.on_stop_failed"} <= messages

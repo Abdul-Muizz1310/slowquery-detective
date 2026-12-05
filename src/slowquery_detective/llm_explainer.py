@@ -27,9 +27,9 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from slowquery_detective.rules.base import Suggestion, SuggestionKind
+from slowquery_detective.core.rules.base import Suggestion, SuggestionKind
 
-_LOG = logging.getLogger("slowquery.llm")
+_LOG = logging.getLogger("slowquery_detective.llm_explainer")
 
 SYSTEM_PROMPT: str = (
     "You are a Postgres performance expert. A query is slow. "

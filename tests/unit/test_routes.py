@@ -20,8 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import InMemoryStoreWriter, install
+from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.recorder import Batch
-from slowquery_detective.rules.base import Suggestion
 
 UNREACHABLE = "postgresql+asyncpg://u:p@127.0.0.1:1/db"
 FP = "0123456789abcdef"

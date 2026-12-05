@@ -30,12 +30,12 @@ from typing import Any, Final, Protocol
 import sqlglot
 from sqlglot import exp
 
-from slowquery_detective.plan_scrub import scrub_plan
-from slowquery_detective.rules.base import Suggestion
+from slowquery_detective.core.rules.base import Suggestion
+from slowquery_detective.core.scrub import scrub_plan
 from slowquery_detective.store import StoreWriter
 from slowquery_detective.tagging import spawn_untagged
 
-_LOG = logging.getLogger("slowquery.worker")
+_LOG = logging.getLogger("slowquery_detective.explain")
 
 EXPLAIN_PREFIX: Final = "EXPLAIN (FORMAT JSON) "
 

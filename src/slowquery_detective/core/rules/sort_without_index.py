@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from slowquery_detective.rules.base import IDENTIFIER_RE, Suggestion, walk_nodes
+from slowquery_detective.core.rules.base import IDENTIFIER_RE, Suggestion, walk_nodes
 
 _ORDER_BY_RE = re.compile(
     r"\border\s+by\s+(?:\"?(\w+)\"?\.)?\"?(\w+)\"?",

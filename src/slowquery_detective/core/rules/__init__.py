@@ -7,6 +7,6 @@ in sibling modules and are assembled into the ``ALL_RULES`` tuple by
 
 from __future__ import annotations
 
-from slowquery_detective.rules.base import ALL_RULES, Rule, Suggestion, run_rules
+from slowquery_detective.core.rules.base import ALL_RULES, Rule, Suggestion, run_rules
 
 __all__ = ["ALL_RULES", "Rule", "Suggestion", "run_rules"]

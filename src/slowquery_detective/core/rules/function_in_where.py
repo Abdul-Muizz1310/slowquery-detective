@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from slowquery_detective.rules.base import IDENTIFIER_RE, Suggestion, walk_nodes
+from slowquery_detective.core.rules.base import IDENTIFIER_RE, Suggestion, walk_nodes
 
 # Match ``WHERE <fn>(<col>) <op> ?`` but NOT ``WHERE <col> <op> <fn>(?)``.
 # The function name is captured group 1, column is group 2.

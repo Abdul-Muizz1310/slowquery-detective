@@ -27,15 +27,15 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
-from slowquery_detective.recorder import Batch
-from slowquery_detective.rules.base import Suggestion
-from slowquery_detective.schemas import (
+from slowquery_detective.core.rules.base import Suggestion
+from slowquery_detective.core.schemas import (
     ExplainPlanOut,
     QueryDetail,
     QueryRow,
     SampleOut,
     SuggestionOut,
 )
+from slowquery_detective.recorder import Batch
 from slowquery_detective.store import RECENT_SAMPLES, StoreWriter, to_datetime
 from slowquery_detective.store_url import normalise_store_url
 

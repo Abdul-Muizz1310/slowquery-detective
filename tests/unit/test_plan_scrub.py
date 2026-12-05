@@ -10,7 +10,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from slowquery_detective.plan_scrub import scrub_expression, scrub_plan
+from slowquery_detective.core.scrub import scrub_expression, scrub_plan
 
 
 @pytest.mark.parametrize(

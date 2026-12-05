@@ -10,7 +10,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from slowquery_detective.rules.base import SuggestionKind, SuggestionSource
+from slowquery_detective.core.rules.base import SuggestionKind, SuggestionSource
 
 _FROZEN = ConfigDict(extra="forbid", frozen=True)
 

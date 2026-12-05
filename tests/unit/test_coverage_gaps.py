@@ -14,19 +14,19 @@ import respx
 from pydantic import SecretStr
 
 import slowquery_detective.llm_explainer as llm_module
-from slowquery_detective.fingerprint import fingerprint
-from slowquery_detective.llm_explainer import LlmConfig
-from slowquery_detective.llm_explainer import explain as llm_explain
-from slowquery_detective.rules.base import (
+from slowquery_detective.core.fingerprint import fingerprint
+from slowquery_detective.core.rules.base import (
     Suggestion,
     coerce_int,
     run_rules,
 )
-from slowquery_detective.rules.function_in_where import FunctionInWhere
-from slowquery_detective.rules.missing_fk_index import MissingFkIndex
-from slowquery_detective.rules.select_star import SelectStarWideTable
-from slowquery_detective.rules.seq_scan import SeqScanLargeTable
-from slowquery_detective.rules.sort_without_index import SortWithoutIndex
+from slowquery_detective.core.rules.function_in_where import FunctionInWhere
+from slowquery_detective.core.rules.missing_fk_index import MissingFkIndex
+from slowquery_detective.core.rules.select_star import SelectStarWideTable
+from slowquery_detective.core.rules.seq_scan import SeqScanLargeTable
+from slowquery_detective.core.rules.sort_without_index import SortWithoutIndex
+from slowquery_detective.llm_explainer import LlmConfig
+from slowquery_detective.llm_explainer import explain as llm_explain
 
 FID = "abcdef0123456789"
 
@@ -43,7 +43,7 @@ def test_fingerprint_sqlglot_parse_returns_none():
     This exercises line 87-88 (if tree is None: return None) causing
     fallback to regex.
     """
-    with patch("slowquery_detective.fingerprint.sqlglot.parse_one", return_value=None):
+    with patch("sqlglot.parse_one", return_value=None):
         fid, canon = fingerprint("SELECT 1")
     assert len(fid) == 16
     assert canon  # fell back to regex
@@ -64,7 +64,7 @@ def test_fingerprint_recursion_in_walk_falls_back():
     When tree.find_all / replace raises, it returns None and falls
     back to regex.
     """
-    with patch("slowquery_detective.fingerprint.sqlglot.parse_one") as mock_parse:
+    with patch("sqlglot.parse_one") as mock_parse:
         mock_tree = MagicMock()
         mock_tree.find_all.side_effect = RecursionError("too deep")
         mock_parse.return_value = mock_tree
@@ -216,7 +216,7 @@ def test_run_rules_catches_rule_exception():
         }
     }
 
-    with patch("slowquery_detective.rules.base.ALL_RULES") as mock_rules:
+    with patch("slowquery_detective.core.rules.base.ALL_RULES") as mock_rules:
         broken_rule = MagicMock()
         broken_rule.apply.side_effect = RuntimeError("rule broke")
         good_rule = MagicMock()

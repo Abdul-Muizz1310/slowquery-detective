@@ -51,11 +51,11 @@ from typing import NamedTuple
 from sqlalchemy import create_engine
 
 from slowquery_detective.buffer import RingBuffer
+from slowquery_detective.core.fingerprint import _fingerprint_cached, fingerprint
+from slowquery_detective.core.rules.base import run_rules
 from slowquery_detective.explain import ExplainWorker
-from slowquery_detective.fingerprint import _fingerprint_cached, fingerprint
 from slowquery_detective.hooks import attach
 from slowquery_detective.recorder import Recorder
-from slowquery_detective.rules.base import run_rules
 from slowquery_detective.runtime import Runtime
 from slowquery_detective.store import InMemoryStoreWriter
 from slowquery_detective.tagging import _REQUEST_ID

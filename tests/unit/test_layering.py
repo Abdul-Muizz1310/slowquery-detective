@@ -126,7 +126,7 @@ def test_API_02_install_without_fastapi_raises_missing_extra() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.strip() == (
-        'slowquery_detective.install needs the [fastapi] extra: '
+        "slowquery_detective.install needs the [fastapi] extra: "
         'pip install "slowquery-detective[fastapi]"'
     )
 
@@ -241,7 +241,6 @@ _MODULE_EXTRA: dict[str, set[str]] = {
 # being a violation, so the list only shrinks.
 _KNOWN_DEBT: dict[tuple[str, str], str] = {
     ("fastapi", "httpx"): "T14 moves the keep-alive client into llm.py",
-    ("fastapi", "slowquery_detective.llm_explainer"): "T14 imports llm lazily",
 }
 _KNOWN_CYCLE_PREFIX = "core.rules."  # rules/base.py registers rule modules lazily; T7 rewrites it
 
@@ -295,7 +294,8 @@ def _scan(path: Path) -> list[tuple[str, int]]:
                 mod = child.module or ""
             found.append((mod, child.lineno))
             for alias in child.names:  # ``from pkg import submodule``
-                found.append((f"{mod}.{alias.name}", child.lineno))
+                if _first_party(f"{mod}.{alias.name}") is not None:
+                    found.append((f"{mod}.{alias.name}", child.lineno))
         visit(child)
 
     visit(tree)
@@ -406,7 +406,9 @@ def test_API_04_known_debt_is_still_debt() -> None:
 
 def test_API_04_no_first_party_import_cycles() -> None:
     _, graph = _violations()
-    unexpected = [c for c in _cycles(graph) if not all(m.startswith(_KNOWN_CYCLE_PREFIX) for m in c)]
+    unexpected = [
+        c for c in _cycles(graph) if not all(m.startswith(_KNOWN_CYCLE_PREFIX) for m in c)
+    ]
     assert unexpected == []
 
 
