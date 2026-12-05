@@ -21,6 +21,9 @@ from slowquery_detective.core.sqltext import (
 )
 
 
+ARABIC = chr(0x661) + chr(0x660)  # two Arabic-Indic digits
+
+
 def norm(sql: str) -> str:
     return normalize(sql).text
 
@@ -289,6 +292,99 @@ def test_PV_05_statement_kinds() -> None:
     }
     for sql, kind in kinds.items():
         assert statement_kind(normalize(sql)) == kind, sql
+
+
+# --------------------------------------------------------------------------
+# Fix round 1: digits, E-string continuation, operator runs, SET values
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT $$SNTcf$$987654",
+        "SELECT $t$SNTcg$t$987654",
+        "SELECT 0b1987654",
+        "SELECT 0o7987654",
+        "SELECT %(nm)s987654",
+        "SELECT 1e5e987654",
+        "SELECT 12abc987654",
+        f"SELECT x::numeric({ARABIC})",
+        f"SELECT x::int[{ARABIC}]",
+        f"SELECT {ARABIC}",
+    ],
+)
+def test_PV_05_no_digit_is_emitted_verbatim(sql: str) -> None:
+    text = norm(sql)
+    assert not any(ch.isdigit() for ch in text), text
+    assert "987654" not in text
+
+
+def test_PV_05_trailing_identifier_characters_fold_into_the_number() -> None:
+    assert norm("SELECT 1e5e987654") == "select ?"
+    assert norm("SELECT 12abc, 3") == "select ?, ?"
+
+
+def test_PV_05_e_string_continuation_keeps_the_first_segments_mode() -> None:
+    assert norm("SELECT E'a'\n'SNTar\\'SNTas tail'") == "select ?"
+    assert norm("SELECT E'a' -- note\n'SNTar\\'SNTas tail'") == "select ?"
+    assert norm("SELECT e'a'  \n  'x\\\\' , 1") == "select ?, ?"
+    # A standard first segment continues in standard mode.
+    assert norm("SELECT 'a'\n'b\\' , 'tail'") == "select ?, ?"
+
+
+def test_PV_05_block_comments_do_not_continue_a_string() -> None:
+    assert norm("SELECT 'a' /* c */\n'b'") == "select ? ?"
+    assert "sntb" not in norm("SELECT E'a' /* c */\n'SNTb\\'SNTc'").lower()
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("SELECT 1 WHERE b=-1", "SELECT 1 WHERE b = -1"),
+        ("SELECT 1 WHERE b=+1", "SELECT 1 WHERE b = +1"),
+        ("SELECT 1 WHERE b<=-1", "SELECT 1 WHERE b <= -1"),
+        ("SELECT a*-b", "SELECT a * -b"),
+    ],
+)
+def test_PV_05_a_trailing_sign_is_split_from_an_operator_run(a: str, b: str) -> None:
+    assert norm(a) == norm(b)
+
+
+def test_PV_05_a_run_with_a_special_character_keeps_its_trailing_sign() -> None:
+    assert norm("SELECT a @- b") == "select a @- b"
+    assert norm("SELECT a #- b") == "select a #- b"
+    assert norm("SELECT a - b") == "select a - b"
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SET app.token TO hunter2secret", "set app.token to ?"),
+        ("SET app.token = hunter2secret", "set app.token = ?"),
+        ("SET LOCAL x TO 'v'", "set local x to ?"),
+        ("SET SESSION x = on", "set session x = ?"),
+        ("SET x TO a, b, 'c'", "set x to ?"),
+        ("SET x = 1; SELECT 2", "set x = ?; select ?"),
+        ("SET search_path TO public, hunter2secret;", "set search_path to ?"),
+    ],
+)
+def test_PV_01_set_values_are_always_a_placeholder(sql: str, expected: str) -> None:
+    assert norm(sql) == expected
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT x::varchar(4111111111111111)", "select x::varchar(?)"),
+        ("SELECT x::numeric(123456, 2)", "select x::numeric(?, ?)"),
+        ("SELECT x::int[123456]", "select x::int[?]"),
+        ("SELECT x::numeric(10, 2)", "select x::numeric(10, 2)"),
+        ("SELECT x::numeric(12345, 2)", "select x::numeric(12345, 2)"),
+    ],
+)
+def test_PV_05_long_type_modifier_numbers_are_scrubbed(sql: str, expected: str) -> None:
+    assert norm(sql) == expected
 
 
 # --------------------------------------------------------------------------

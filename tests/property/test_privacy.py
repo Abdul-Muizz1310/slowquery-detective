@@ -28,11 +28,36 @@ EXAMPLES = 300
 _ALPHABET = "QXZJWK"
 sentinels = st.text(alphabet=_ALPHABET, min_size=4, max_size=12)
 # Junk that tries to confuse a tokenizer, placed between two sentinels inside a literal.
-junk = st.sampled_from(["", "--", "/*", "*/", ";", " ", "\n", "$$", "\\", ",", ")", "::", "$1"])
+junk = st.sampled_from(
+    [
+        "",
+        "--",
+        "/*",
+        "*/",
+        ";",
+        " ",
+        "\n",
+        "$$",
+        "\\",
+        ",",
+        ")",
+        "::",
+        "$1",
+        "'",
+        "\\'",
+        "''",
+        "\\\\",
+    ]
+)
 
 
 def _q(body: str) -> str:
     return body.replace("'", "''")
+
+
+def _qe(body: str) -> str:
+    """Escape for an E string: backslash first, then the quote."""
+    return body.replace("\\", "\\\\").replace("'", "\\'")
 
 
 def _dollar(body: str) -> str:
@@ -41,8 +66,11 @@ def _dollar(body: str) -> str:
 
 _FORMS: list[Callable[[str], str]] = [
     lambda b: f"'{_q(b)}'",
-    lambda b: f"E'{_q(b)}'",
-    lambda b: f"e'{_q(b)}'",
+    lambda b: f"E'{_qe(b)}'",
+    lambda b: f"e'{_qe(b)}'",
+    lambda b: f"E'{_qe(b)}'\n'{_qe(b)}'",
+    lambda b: f"E'x' -- c\n'{_qe(b)}'",
+    lambda b: f"'{_q(b)}'\n'{_q(b)}'",
     lambda b: f"B'{_q(b)}'",
     lambda b: f"X'{_q(b)}'",
     lambda b: f"N'{_q(b)}'",
@@ -129,12 +157,34 @@ def test_PV_08_normalize_never_raises_and_is_idempotent_on_its_output(text: str)
     assert once.text == normalize(once.text).text or "/* truncated */" in once.text
 
 
+@settings(max_examples=EXAMPLES, deadline=None)
+@given(literals(), st.sampled_from(["987654", "7", "e987654", "x987654", "_987654"]))
+def test_PV_08_nothing_adjacent_to_a_literal_survives(case: tuple[str, str], tail: str) -> None:
+    """A digit or word glued to the end of a literal is not emitted as a digit."""
+    literal, sentinel = case
+    text = normalize(f"SELECT {literal}{tail}").text.lower()
+    assert sentinel.lower() not in text
+    assert not any(ch.isdigit() for ch in text), text
+
+
 # --------------------------------------------------------------------------
 # Review Focus 1: the shapes the tokenizer has not seen, as explicit examples
 # --------------------------------------------------------------------------
 
 S = "QXZJsecret"
 REVIEW_FOCUS_SHAPES = [
+    "SELECT $$SNTcf$$987654",
+    "SELECT $t$SNTcg$t$987654",
+    "SELECT 0b1987654",
+    "SELECT 0o7987654",
+    "SELECT %(nm)s987654",
+    "SELECT 1e5e987654",
+    "SET app.token TO QXZJsecret",
+    "SET LOCAL app.token = QXZJsecret",
+    "SELECT x::varchar(4111111111111111)",
+    f"SELECT E'a'\n'{S[:4]}ar\\'{S}'",
+    f"SELECT E'a' -- c\n'{S[:4]}ar\\'{S}'",
+    f"SELECT E'a'\n'x\\\\'\n'{S}'",
     f"SELECT $${S}$$",
     f"SELECT $a1${S}$a1$, $_${S}$_$",
     f"SELECT $outer$ $inner$ {S} $inner$ $outer$",
@@ -168,6 +218,8 @@ def test_PV_05_review_focus_shapes_leave_no_literal(sql: str) -> None:
     text = normalize(sql).text
     assert "secret" not in text.lower()
     assert "xxxx" not in text
+    assert "987654" not in text
+    assert "4111" not in text
 
 
 # --------------------------------------------------------------------------
