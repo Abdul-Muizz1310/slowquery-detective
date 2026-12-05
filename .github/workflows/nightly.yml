@@ -1,0 +1,53 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  slow:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen --all-extras
+      - run: uv run pytest -m slow
+
+  # Newest releases, prereleases included. The upgraded lock lives only in this
+  # checkout and is never committed.
+  highest:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv lock --upgrade --prerelease allow
+      - run: uv sync --all-extras
+      - run: uv run --no-sync pytest -m "(integration or not integration) and not slow"
+
+  postgres-versions:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres-version: ["16", "18"]
+    env:
+      SLOWQUERY_TEST_PG_MAJOR: ${{ matrix.postgres-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen --all-extras
+      # The integration image build reads SLOWQUERY_TEST_PG_MAJOR to pick the
+      # postgres:<major>-bookworm base and the postgresql-<major>-hypopg package.
+      - run: uv run pytest -m "integration and not slow"

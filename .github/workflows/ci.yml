@@ -10,41 +10,53 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions: {}
+
 jobs:
   lint:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - run: uv sync --frozen --all-extras
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy src/
+      - run: uv run mypy --strict tests/typing/consumer.py
 
   test:
     needs: lint
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.1
-      - run: uv python install 3.12
-      - run: uv sync --frozen --all-extras
-      # Critical-path HTTP surface (dashboard auth, DDL binding, threshold
-      # gating) is covered by ASGI-level tests that run under this filter, so
-      # the coverage gate can no longer be cleared while those modules sit
-      # near-untested. Floor raised 80 -> 90 to match.
-      - run: uv run pytest -m "not slow and not integration" --cov=src/slowquery_detective --cov-branch --cov-fail-under=90
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install ${{ matrix.python-version }}
+      - run: uv sync --frozen --all-extras --python ${{ matrix.python-version }}
+      # The unit tier includes the Hypothesis property tests.
+      - run: >-
+          uv run --python ${{ matrix.python-version }} pytest -m "not slow and not integration"
+          --cov=src/slowquery_detective --cov-branch --cov-fail-under=90
 
   # End-to-end suite against a real Postgres. testcontainers uses the Docker
   # daemon present on GitHub-hosted ubuntu runners, so the integration tests
-  # that were previously local-only now gate merges too.
+  # gate merges too.
   integration:
     needs: lint
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - run: uv sync --frozen --all-extras
       # Both tiers together: hooks.py and pg_store.py are exercised against
@@ -66,16 +78,54 @@ jobs:
           done
           exit $status
 
-  build:
-    needs: [test, integration]
+  # The floors in pyproject.toml equal what lowest-direct resolves: both tiers
+  # must pass on the oldest versions the project declares.
+  lowest:
+    needs: lint
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
-      - run: uv sync --frozen --all-extras
+      - run: uv sync --resolution lowest-direct --all-extras
+      - run: uv run --no-sync pytest -m "(integration or not integration) and not slow"
+
+  build:
+    needs: [test, integration, lowest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
       - run: uv build
-      - uses: actions/upload-artifact@v7
+      - name: Wheel smoke test (isolated environments, no project checkout on the path)
+        run: |
+          set -euo pipefail
+          wheel=$(ls "$PWD"/dist/*.whl)
+          cd "$(mktemp -d)"
+          # Without extras: the root and core import and fingerprint() runs.
+          uv venv --python 3.12 bare
+          uv pip install --python bare/bin/python "$wheel"
+          bare/bin/python -I -c "import slowquery_detective, slowquery_detective.core as c; assert c.fingerprint('select 1')"
+          # With [fastapi,postgres]: install is importable.
+          uv venv --python 3.12 full
+          uv pip install --python full/bin/python "$wheel[fastapi,postgres]"
+          full/bin/python -I -c "from slowquery_detective import install; assert callable(install)"
+          cd - > /dev/null
+          # The wheel lists the license under .dist-info/licenses; the sdist holds LICENSE.
+          python3 - <<'PY'
+          import glob, tarfile, zipfile
+          wheel = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          assert any(n.endswith(".dist-info/licenses/LICENSE") for n in names), names
+          sdist = glob.glob("dist/*.tar.gz")[0]
+          assert any(n.endswith("/LICENSE") for n in tarfile.open(sdist).getnames())
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/

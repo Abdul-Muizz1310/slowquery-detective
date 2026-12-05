@@ -1256,7 +1256,6 @@ name = "slowquery-detective"
 version = "0.2.1"
 source = { editable = "." }
 dependencies = [
-    { name = "httpx" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "sqlalchemy", extra = ["asyncio"] },
@@ -1268,6 +1267,9 @@ fastapi = [
     { name = "fastapi" },
     { name = "starlette" },
 ]
+llm = [
+    { name = "httpx" },
+]
 postgres = [
     { name = "asyncpg" },
 ]
@@ -1275,12 +1277,14 @@ postgres = [
 [package.dev-dependencies]
 dev = [
     { name = "asyncpg" },
+    { name = "httpx" },
     { name = "hypothesis" },
     { name = "mypy" },
     { name = "psycopg2-binary" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pyyaml" },
     { name = "respx" },
     { name = "ruff" },
     { name = "testcontainers" },
@@ -1291,24 +1295,26 @@ dev = [
 requires-dist = [
     { name = "asyncpg", marker = "extra == 'postgres'", specifier = ">=0.30" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.115" },
-    { name = "httpx", specifier = ">=0.27" },
+    { name = "httpx", marker = "extra == 'llm'", specifier = ">=0.27" },
     { name = "pydantic", specifier = ">=2.9" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
-    { name = "sqlglot", specifier = ">=25.27" },
+    { name = "sqlglot", specifier = ">=30.13.0,<31" },
     { name = "starlette", marker = "extra == 'fastapi'", specifier = ">=0.41" },
 ]
-provides-extras = ["fastapi", "postgres"]
+provides-extras = ["fastapi", "postgres", "llm"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "asyncpg", specifier = ">=0.30" },
+    { name = "httpx", specifier = ">=0.27" },
     { name = "hypothesis", specifier = ">=6.115" },
     { name = "mypy", specifier = ">=1.13" },
     { name = "psycopg2-binary", specifier = ">=2.9.11" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "pytest-asyncio", specifier = ">=1.5" },
     { name = "pytest-cov", specifier = ">=6.0" },
+    { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "respx", specifier = ">=0.21" },
     { name = "ruff", specifier = ">=0.8" },
     { name = "testcontainers", extras = ["postgres"], specifier = ">=4.15" },

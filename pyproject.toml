@@ -6,7 +6,8 @@ readme = "README.md"
 authors = [
     { name = "Abdul-Muizz Anwar", email = "abdulmuizz1310@outlook.com" },
 ]
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 keywords = [
     "fastapi",
@@ -19,29 +20,30 @@ keywords = [
     "middleware",
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Framework :: FastAPI",
+    "Framework :: AsyncIO",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Database",
-    "Topic :: Software Development :: Libraries :: Python Modules",
     "Typing :: Typed",
 ]
 dependencies = [
-    "httpx>=0.27",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "sqlalchemy[asyncio]>=2.0.36",
-    "sqlglot>=25.27",
+    "sqlglot>=30.13.0,<31",
 ]
 
 [project.urls]
 Homepage = "https://github.com/Abdul-Muizz1310/slowquery-detective"
 Repository = "https://github.com/Abdul-Muizz1310/slowquery-detective"
 Issues = "https://github.com/Abdul-Muizz1310/slowquery-detective/issues"
+Changelog = "https://github.com/Abdul-Muizz1310/slowquery-detective/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 fastapi = [
@@ -52,6 +54,9 @@ fastapi = [
 postgres = [
     "asyncpg>=0.30",
 ]
+llm = [
+    "httpx>=0.27",
+]
 
 [build-system]
 requires = ["uv_build>=0.9.17,<0.14.0"]
@@ -60,12 +65,14 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "asyncpg>=0.30",
+    "httpx>=0.27",
     "hypothesis>=6.115",
     "mypy>=1.13",
     "psycopg2-binary>=2.9.11",
     "pytest>=8.3",
     "pytest-asyncio>=1.5",
     "pytest-cov>=6.0",
+    "pyyaml>=6.0.3",
     "respx>=0.21",
     "ruff>=0.8",
     # 4.15 moved PostgresContainer to testcontainers.community.postgres.
@@ -94,8 +101,7 @@ select = ["E", "F", "I", "B", "UP", "N", "SIM", "RUF"]
 ignore = ["E501", "RUF012", "RUF006"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["E501", "N805", "N806", "F841", "RUF006", "RUF043", "RUF059", "SIM105", "SIM118", "SIM222"]
-"src/slowquery_detective/dashboard.py" = ["N806"]
+"tests/**/*.py" = ["E501", "N802", "N805", "N806", "F841", "RUF006", "RUF043", "RUF059", "SIM105", "SIM118", "SIM222"]
 
 [tool.mypy]
 python_version = "3.12"
