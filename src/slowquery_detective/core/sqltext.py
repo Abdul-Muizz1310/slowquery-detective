@@ -3,21 +3,23 @@
 This module is the root of the privacy promise: no literal value from a
 statement survives :func:`normalize`. One linear tokenizer pass reads at most
 :data:`MAX_INPUT_CHARS` characters. Every literal becomes ``?``. Comments are
-dropped. Unquoted words are lowercased. Lists of placeholders collapse. When
-the tokenizer cannot be sure where a token ends (an unterminated string, dollar
-quote, quoted identifier or block comment), the token runs to the end of the
-input and becomes ``?``, so a cut never leaves literal text behind.
+dropped. Unquoted words are lowercased. Lists of placeholders collapse.
+
+Token boundaries follow the PostgreSQL scanner (spec 6.2). Two kinds of input
+fail safe, so the token runs to the end of the input and becomes ``?``:
+
+- an unterminated string, dollar quote, quoted identifier or block comment;
+- a place where a driver's reading and the PostgreSQL reading disagree on
+  where a string or a number starts: a number glued to ``E'``, ``%s`` glued to
+  a digit, ``$`` or a string prefix, ``%(name)s`` glued to an identifier
+  character, and ``:name`` glued to ``$`` (rules 7 and 11).
+
+Plain strings follow ``standard_conforming_strings = on`` (rule 12). A NUL
+character is whitespace: Postgres text cannot hold NUL, and the store must not
+fail on one.
 
 Pure and standard-library only (layer L1, spec 4.5). It never raises on text
 input.
-
-Two choices go beyond the table in spec 6.2:
-
-- A run of operator characters (``+-*/<>=~!@#%^&|`` and the backtick) is one
-  token, so ``a<=b`` stays ``a <= b`` and not ``a < = b``. A run stops before
-  ``--`` and ``/*``.
-- A NUL byte is whitespace. Postgres text cannot hold NUL, and the store must
-  not fail on one.
 """
 
 from __future__ import annotations
@@ -32,8 +34,7 @@ TRUNCATED_SUFFIX: Final = " /* truncated */"
 StatementKind = Literal["select", "insert", "update", "delete", "merge", "utility"]
 
 # Token kinds. ``ws`` covers whitespace and comments. ``lit`` is anything that
-# is written as ``?`` (strings, dollar quotes, unterminated tokens, numbers,
-# placeholders).
+# is written as ``?`` (strings, dollar quotes, fail-safe tails, placeholders).
 _WS = "ws"
 _LIT = "lit"
 _QID = "qid"
@@ -44,24 +45,30 @@ _CAST = "cast"
 _TYPE = "type"
 _NUM = "num"
 
+_DIGITS: Final = "0123456789"
 _WS_RE = re.compile(r"[ \t\n\r\f\v\x00]+")
+# A word, and the identifier a number takes as junk: a letter, ``_`` or a
+# non-ASCII character (a non-ASCII digit too), then identifier characters.
 _WORD_RE = re.compile(r"[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_$\u0080-\U0010ffff]*")
+# The name of ``:name``: like a word, but without ``$``.
+_NAME_RE = re.compile(r"[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_\u0080-\U0010ffff]*")
 _NUMBER_RE = re.compile(
     r"0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+"
     r"|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?"
 )
+_DIGIT_RUN_RE = re.compile(r"[0-9]*")
+_E_QUOTE_RE = re.compile(r"[Ee]'")
+_PREFIXED_QUOTE_RE = re.compile(r"[EeBbXxNn]'|[Uu]&'")
+_STRING_START_RE = re.compile(r"'|[EeBbXxNn]'|[Uu]&'")
 _DOLLAR_TAG_RE = re.compile(r"\$([A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_\u0080-\U0010ffff]*)?\$")
 _DOLLAR_PARAM_RE = re.compile(r"\$[0-9]+")
 _PCT_NAMED_RE = re.compile(r"%\(\w+\)s")
-_COLON_NAME_RE = re.compile(r":[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_\u0080-\U0010ffff]*")
-_OP_CHARS: Final = "+-*/<>=~!@#%^&|`"
+_OP_CHARS: Final = "+-*/<>=~!@#%^&|`?"
 # A run holding one of these keeps its trailing sign; otherwise the sign splits off.
 _OP_SPECIAL: Final = "~!@#%^&|`?"
-_IDENT_RUN_RE = re.compile(r"[A-Za-z0-9_$\u0080-\U0010ffff]*")
 _IDENT_CHAR_RE = re.compile(r"[A-Za-z0-9_$\u0080-\U0010ffff]")
 _INT_RE = re.compile(r"[0-9]{1,5}")  # longer integers are scrubbed (spec 6.2, rule 3)
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
-_FIRST_WORD_RE = re.compile(r"[a-z_]+")
 
 _Tok = tuple[str, str]  # (kind, text)
 
@@ -155,9 +162,89 @@ def _scan_block_comment(s: str, i: int) -> int:
     return -1
 
 
+def _percent_end(s: str, i: int) -> int:
+    """For the ``%`` at ``i``, return where its placeholder ends (spec 6.2, rule 11).
+
+    Returns ``len(s)`` for a fail-safe case, so the rest of the input becomes one
+    ``?``, and ``-1`` when the ``%`` is an operator character.
+    """
+    m = _PCT_NAMED_RE.match(s, i)
+    if m:
+        return len(s) if _IDENT_CHAR_RE.match(s, m.end()) else m.end()
+    if not s.startswith("%s", i):
+        return -1
+    j = i + 2
+    if not _IDENT_CHAR_RE.match(s, j):
+        return j
+    if s[j] in _DIGITS or s[j] == "$" or _PREFIXED_QUOTE_RE.match(s, j):
+        return len(s)
+    return -1
+
+
+def _operator_run(s: str, i: int, toks: list[_Tok]) -> int:
+    """Read the operator run at ``i`` into ``toks`` and return the index after it (rules 9, 11)."""
+    n = len(s)
+    j = i
+    chars: list[str] = []
+    while j < n and s[j] in _OP_CHARS and not s.startswith(("--", "/*"), j):
+        if s.startswith("%%", j):  # the pyformat escape for one percent sign
+            chars.append("%")
+            j += 2
+            continue
+        if s[j] == "%" and _percent_end(s, j) >= 0:
+            break
+        chars.append(s[j])
+        j += 1
+    run = "".join(chars)
+    if run == "?":
+        toks.append((_LIT, "?"))
+    elif len(run) > 1 and not any(ch in _OP_SPECIAL for ch in run):
+        head = run.rstrip("+-") or run[0]
+        toks.append((_OP, head))
+        toks.extend((_OP, sign) for sign in run[len(head) :])  # one step, no rescan
+    else:
+        toks.append((_OP, run))
+    return j
+
+
+def _number_end(s: str, i: int) -> int:
+    """Return the index after the number at ``i``, or ``-1`` to fail safe (rule 7)."""
+    m = _NUMBER_RE.match(s, i)
+    end = m.end() if m else i + 1
+    digits = _DIGIT_RUN_RE.match(s, end)
+    if digits:
+        end = digits.end()
+    if _E_QUOTE_RE.match(s, end):  # Postgres 14 reads an E string, 15 and newer do not
+        return -1
+    junk = _WORD_RE.match(s, end)
+    return junk.end() if junk else end
+
+
+def _colon(s: str, i: int, brackets: list[str]) -> tuple[_Tok, int]:
+    """Read the colon at ``i`` (spec 6.2, rule 11). Return its token and the next index."""
+    if s.startswith("::", i):
+        return (_CAST, "::"), i + 2
+    if s.startswith(":=", i):
+        return (_OP, ":="), i + 2
+    if _STRING_START_RE.match(s, i + 1):
+        return (_PUNCT, ":"), i + 1
+    m = _NAME_RE.match(s, i + 1)
+    if m is None:
+        return (_PUNCT, ":"), i + 1
+    if s.startswith("$", m.end()):  # the driver and Postgres end the name in different places
+        return (_LIT, "?"), len(s)
+    if brackets and brackets[-1] == "[":  # a slice separator
+        return (_PUNCT, ":"), i + 1
+    prev = s[i - 1] if i > 0 else ""
+    if prev and (_IDENT_CHAR_RE.match(prev) or prev in "])"):
+        return (_PUNCT, ":"), i + 1
+    return (_LIT, "?"), m.end()
+
+
 def _tokenize(s: str) -> list[_Tok]:
-    """One left-to-right pass. Every literal becomes a ``_LIT`` token."""
+    """One left-to-right pass. Every literal becomes a ``_LIT`` or ``_NUM`` token."""
     toks: list[_Tok] = []
+    brackets: list[str] = []  # open ``(`` and ``[``, innermost last
     n = len(s)
     i = 0
     while i < n:
@@ -212,52 +299,25 @@ def _tokenize(s: str) -> list[_Tok]:
             toks.append((_PUNCT, "$"))
             i += 1
             continue
-        prev = s[i - 1] if i > 0 else ""
         if c == "%":
-            m = _PCT_NAMED_RE.match(s, i)
-            if m:
+            end = _percent_end(s, i)
+            if end >= 0:
                 toks.append((_LIT, "?"))
-                i = m.end()
-                continue
-            if s.startswith("%s", i) and not _IDENT_CHAR_RE.match(s, i + 2):
-                toks.append((_LIT, "?"))
-                i += 2
-                continue
-        if c == ":":
-            if s.startswith("::", i):
-                toks.append((_CAST, "::"))
-                i += 2
-                continue
-            m = _COLON_NAME_RE.match(s, i)
-            if m and not (prev and (_IDENT_CHAR_RE.match(prev) or prev in "])")):
-                toks.append((_LIT, "?"))
-                i = m.end()
-                continue
-            toks.append((_PUNCT, ":"))
-            i += 1
-            continue
-        if c.isdigit() and not c.isascii():
-            # A non-ASCII digit never starts an identifier: fold it as number junk.
-            m = _IDENT_RUN_RE.match(s, i)
-            if m:
-                toks.append((_NUM, m.group()))
-                i = m.end()
-                continue
-        dot_is_qualifier = bool(toks) and (
-            toks[-1][0] in (_WORD, _QID) or toks[-1] in ((_PUNCT, ")"), (_PUNCT, "]"))
-        )
-        if c in "0123456789" or (
-            c == "." and i + 1 < n and s[i + 1] in "0123456789" and not dot_is_qualifier
-        ):
-            m = _NUMBER_RE.match(s, i)
-            if m and m.end() > i:
-                # Identifier characters glued to a number fold into it, so no
-                # digit is ever written out (Postgres calls this integer_junk).
-                junk = _IDENT_RUN_RE.match(s, m.end())
-                end = junk.end() if junk else m.end()
-                toks.append((_NUM, s[i:end]))
                 i = end
                 continue
+        if c == ":":
+            tok, i = _colon(s, i, brackets)
+            toks.append(tok)
+            continue
+        if c in _DIGITS or (c == "." and i + 1 < n and s[i + 1] in _DIGITS):
+            end = _number_end(s, i)
+            if end < 0:
+                toks.append((_LIT, "?"))
+                i = n
+            else:
+                toks.append((_NUM, s[i:end]))
+                i = end
+            continue
         m = _WORD_RE.match(s, i)
         if m:
             word = m.group()
@@ -286,15 +346,12 @@ def _tokenize(s: str) -> list[_Tok]:
             i = end
             continue
         if c in _OP_CHARS:
-            j = i + 1
-            while j < n and s[j] in _OP_CHARS and not s.startswith(("--", "/*"), j):
-                j += 1
-            run = s[i:j]
-            if len(run) > 1 and not any(ch in _OP_SPECIAL for ch in run):
-                run = run.rstrip("+-") or run[0]  # keep one character at least
-            toks.append((_OP, run))
-            i += len(run)
+            i = _operator_run(s, i, toks)
             continue
+        if c in "([":
+            brackets.append(c)
+        elif c in ")]" and brackets:
+            brackets.pop()
         toks.append((_PUNCT, c))
         i += 1
     return toks
@@ -437,7 +494,11 @@ def _transform(toks: list[_Tok]) -> list[_Tok]:
             continue
         if kind == _WORD:
             if text in ("true", "false", "null"):
-                is_kw = prev_words[-1:] == ["is"] or prev_words[-2:] == ["is", "not"]
+                is_kw = (
+                    prev_words[-1:] == ["is"]
+                    or prev_words[-2:] == ["is", "not"]
+                    or (text == "null" and prev_words[-1:] == ["not"])
+                )
                 out.append((_WORD, text) if is_kw else (_LIT, "?"))
                 prev_words.append(text)
                 i += 1
@@ -471,48 +532,84 @@ def _transform(toks: list[_Tok]) -> list[_Tok]:
     return out
 
 
-def _set_value_start(toks: list[_Tok], i: int) -> int:
-    """For ``set [local|session] name[.name] (to|=)`` at ``i``, return the first value index, else ``-1``."""
-    n = len(toks)
-    if i >= n or toks[i] != (_WORD, "set"):
-        return -1
-    starts = [i + 1]
-    if i + 1 < n and toks[i + 1] in ((_WORD, "local"), (_WORD, "session")):
-        starts.append(i + 2)
-    for j in starts:
-        while j < n and toks[j][0] in (_WORD, _QID):
+_SET: Final = (_WORD, "set")
+_TO_OR_EQUALS: Final = ((_WORD, "to"), (_OP, "="))
+_TIME_ZONE: Final = [(_WORD, "time"), (_WORD, "zone")]
+
+
+def _name_end(toks: list[_Tok], j: int, end: int) -> int:
+    """Return the index after a configuration name at ``j`` (``j`` when none).
+
+    A name is one or more parts joined by ``.``. A part is a word or a quoted
+    identifier, and a ``U&"..."`` part may carry ``UESCAPE`` and its string.
+    """
+    while j < end and toks[j][0] in (_WORD, _QID):
+        unicode_part = toks[j][0] == _QID and toks[j][1][:2] in ("U&", "u&")
+        j += 1
+        if (
+            unicode_part
+            and j + 1 < end
+            and toks[j] == (_WORD, "uescape")
+            and toks[j + 1][0] == _LIT
+        ):
+            j += 2
+        if j + 1 < end and toks[j] == (_PUNCT, ".") and toks[j + 1][0] in (_WORD, _QID):
             j += 1
-            if j + 1 < n and toks[j] == (_PUNCT, ".") and toks[j + 1][0] in (_WORD, _QID):
-                j += 1
-                continue
-            break
-        else:
             continue
-        if j > starts[0] and j < n and toks[j] in ((_WORD, "to"), (_OP, "=")):
-            return j + 1
+        break
+    return j
+
+
+def _value_start(toks: list[_Tok], i: int, end: int) -> int:
+    """Return where the configuration value of the statement ``toks[i:end]`` starts, else ``-1``.
+
+    Spec 6.2, rule 10. A ``SET`` statement takes everything after its first
+    ``TO`` or ``=``, or after ``TIME ZONE``. An ``ALTER`` or ``CREATE``
+    statement takes everything after the ``TO``, ``=`` or ``ZONE`` of a clause
+    ``SET name TO|= value`` or ``SET TIME ZONE value``.
+    """
+    if i >= end:
+        return -1
+    if toks[i] == _SET:
+        j = i + 1
+        if j < end and toks[j] in ((_WORD, "local"), (_WORD, "session")):
+            j += 1
+        if toks[j : j + 2] == _TIME_ZONE and j + 2 <= end:
+            return j + 2
+        for k in range(i + 1, end):
+            if toks[k] in _TO_OR_EQUALS:
+                return k + 1
+        return -1
+    if toks[i] not in ((_WORD, "alter"), (_WORD, "create")):
+        return -1
+    for k in range(i + 1, end):
+        if toks[k] != _SET:
+            continue
+        if toks[k + 1 : k + 3] == _TIME_ZONE and k + 3 <= end:
+            return k + 3
+        name = _name_end(toks, k + 1, end)
+        if name > k + 1 and name < end and toks[name] in _TO_OR_EQUALS:
+            return name + 1
     return -1
 
 
 def _scrub_set_values(toks: list[_Tok]) -> list[_Tok]:
-    """Replace the value part of each ``SET name TO|= value`` statement with ``?`` (spec 6.2)."""
+    """Replace each configuration value with one ``?``, statement by statement (spec 6.2, rule 10)."""
     out: list[_Tok] = []
     n = len(toks)
     i = 0
-    at_start = True
     while i < n:
-        if at_start:
-            v = _set_value_start(toks, i)
-            if v >= 0:
-                out.extend(toks[i:v])
-                out.append((_LIT, "?"))
-                i = v
-                while i < n and toks[i] != (_PUNCT, ";"):
-                    i += 1
-                at_start = False
-                continue
-        at_start = toks[i] == (_PUNCT, ";")
-        out.append(toks[i])
-        i += 1
+        end = i
+        while end < n and toks[end] != (_PUNCT, ";"):
+            end += 1
+        v = _value_start(toks, i, end)
+        if v >= 0:
+            out.extend(toks[i:v])
+            out.append((_LIT, "?"))
+        else:
+            out.extend(toks[i:end])
+        out.extend(toks[end : end + 1])
+        i = end + 1
     return out
 
 
@@ -625,7 +722,13 @@ def _render(toks: list[_Tok]) -> str:
         if prev is not None:
             glue = (
                 (prev[1] in _NO_SPACE_AFTER and prev[0] in (_PUNCT, _CAST))
-                or (text in _NO_SPACE_BEFORE and tok[0] in (_PUNCT, _CAST))
+                or (
+                    text in _NO_SPACE_BEFORE
+                    and tok[0] in (_PUNCT, _CAST)
+                    and not (
+                        tok[0] == _CAST and prev == (_PUNCT, ":")
+                    )  # keeps `a : ::b` a fixed point
+                )
                 or (text in ("(", "[") and tok[0] == _PUNCT and prev[0] in (_WORD, _QID, _TYPE))
                 or (text == "[" and tok[0] == _PUNCT and prev[1] in (")", "]"))
             )
@@ -647,6 +750,10 @@ def normalize(sql: str) -> Normalized:
     toks = _collapse(_scrub_set_values(_transform(_tokenize(sql[:MAX_INPUT_CHARS]))))
     while toks and toks[-1] == (_PUNCT, ";"):
         toks.pop()
+    start = 0
+    while start < len(toks) and toks[start] == (_PUNCT, ";"):
+        start += 1
+    toks = toks[start:]
     multi = any(t == (_PUNCT, ";") for t in toks)
     text = _render(toks)
     if truncated:
@@ -655,7 +762,7 @@ def normalize(sql: str) -> Normalized:
 
 
 def statement_kind(normalized: Normalized) -> StatementKind:
-    """Classify a statement from the first word of its normalized text (spec 6.3).
+    """Classify a statement from the whole first word of its normalized text (spec 6.3).
 
     ``select``, ``values``, ``table`` and ``with`` map to ``select`` here. The
     AST path refines that by looking for write nodes. Any other first word, and
@@ -664,7 +771,7 @@ def statement_kind(normalized: Normalized) -> StatementKind:
     if normalized.multi_statement:
         return "utility"
     text = normalized.text.lstrip("(")
-    m = _FIRST_WORD_RE.match(text)
+    m = _WORD_RE.match(text)
     word = m.group() if m else ""
     if word in ("select", "values", "table", "with"):
         return "select"
