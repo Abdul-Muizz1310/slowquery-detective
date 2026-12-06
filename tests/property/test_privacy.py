@@ -121,6 +121,8 @@ CONFIG_TEMPLATES = [
     "ALTER DATABASE d SET a.b TO {}",
     "ALTER SYSTEM SET a.b = {}",
     "CREATE FUNCTION f() RETURNS int LANGUAGE sql SET a.b = {} AS 'select 1'",
+    "CREATE FUNCTION f(return int) RETURNS int LANGUAGE sql SET a.b = {} AS 'select 1'",
+    "ALTER FUNCTION f() SET a.b = {} zq_tail",
 ]
 
 

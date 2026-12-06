@@ -562,6 +562,45 @@ def test_PV_18_configuration_values_become_a_placeholder(sql: str, expected: str
 @pytest.mark.parametrize(
     ("sql", "expected"),
     [
+        (
+            "CREATE FUNCTION f(return int) RETURNS int LANGUAGE sql SET app.k = zqsecret AS 'select 1'",
+            "create function f(return int) returns int language sql set app.k = ? as ?",
+        ),
+        (
+            "CREATE FUNCTION f() RETURNS return LANGUAGE sql SET app.k = zqsecret AS 'select 1'",
+            "create function f() returns return language sql set app.k = ? as ?",
+        ),
+        ("ALTER FUNCTION return() SET app.k = zqsecret", "alter function return() set app.k = ?"),
+        ("ALTER PROCEDURE begin() SET app.k = zqsecret", "alter procedure begin() set app.k = ?"),
+        ("ALTER FUNCTION f() SET app.k = zqa zqb zqc", "alter function f() set app.k = ?"),
+        ("ALTER FUNCTION f() SET app.k = zqa.zqb", "alter function f() set app.k = ?"),
+        ("ALTER FUNCTION f() SET app.k TO 'a' 'b'", "alter function f() set app.k to ?"),
+        (
+            "ALTER FUNCTION f() SET TIME ZONE INTERVAL '+02:00' HOUR TO MINUTE",
+            "alter function f() set time zone ?",
+        ),
+        (
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql SET x TO a RETURN 1",
+            "create function f() returns int language sql set x to ? return ?",
+        ),
+        (
+            "CREATE FUNCTION f(a int DEFAULT 5, set int = 3) RETURNS int LANGUAGE sql SET app.k = zqv RETURN a",
+            "create function f(a int default ?, set int = ?) returns int language sql set app.k = ? return a",
+        ),
+    ],
+)
+def test_PV_18_a_routine_value_fails_closed(sql: str, expected: str) -> None:
+    """Spec 6.2 rule 10: depth-0 clauses, and anything odd after the value joins the value."""
+    got = normalize(sql)
+    assert got.text == expected
+    assert not got.truncated
+    for secret in ("zqsecret", "zqa", "zqb", "zqc", "zqv", "+02:00"):
+        assert secret not in got.text
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
         ("UPDATE t SET a = b WHERE c = 1", "update t set a = b where c = ?"),
         (
             "INSERT INTO t VALUES (1) ON CONFLICT (a) DO UPDATE SET a = b",
