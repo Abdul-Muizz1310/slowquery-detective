@@ -12,7 +12,9 @@ fail safe, so the token runs to the end of the input and becomes ``?``:
 - a place where a driver's reading and the PostgreSQL reading disagree on
   where a string or a number starts: a number glued to ``E'``, ``%s`` glued to
   a digit, ``$`` or a string prefix, ``%(name)s`` glued to an identifier
-  character, and ``:name`` glued to ``$`` (rules 7 and 11).
+  character, ``:name`` glued to ``$``, and a ``%s`` or ``%(name)s`` next to a
+  quote-delimited string, where a value bound on the client fuses with the
+  string (rules 7 and 11).
 
 Plain strings follow ``standard_conforming_strings = on`` (rule 12). A NUL
 character is whitespace: Postgres text cannot hold NUL, and the store must not
@@ -106,13 +108,8 @@ def _scan_quoted(s: str, i: int, quote: str, backslash: bool) -> int:
     return -1
 
 
-def _continuation(s: str, j: int) -> int:
-    """Return the index of the quote that continues a string ending at ``j``, or ``-1``.
-
-    A string continues across a gap of whitespace and ``--`` comments that holds
-    a newline. Block comments end the gap. The continuation keeps the first
-    segment's escape mode, as the Postgres lexer does.
-    """
+def _gap(s: str, j: int) -> tuple[int, bool]:
+    """Return the end of the whitespace and ``--`` comments at ``j``, and whether they hold a newline."""
     n = len(s)
     k = j
     newline = False
@@ -128,7 +125,27 @@ def _continuation(s: str, j: int) -> int:
                 k += 1
         else:
             break
-    return k if newline and k < n and s[k] == "'" else -1
+    return k, newline
+
+
+def _continuation(s: str, j: int) -> int:
+    """Return the index of the quote that continues a string ending at ``j``, or ``-1``.
+
+    A string continues across a gap of whitespace and ``--`` comments that holds
+    a newline. Block comments end the gap. The continuation keeps the first
+    segment's escape mode, as the Postgres lexer does.
+    """
+    k, newline = _gap(s, j)
+    return k if newline and k < len(s) and s[k] == "'" else -1
+
+
+def _fuse_points(s: str, j: int) -> tuple[int, int]:
+    """Return where a bound value would fuse with a string that ends at ``j`` (rule 11).
+
+    That is ``j`` itself and, when a continuation gap follows, the end of the gap.
+    """
+    k, newline = _gap(s, j)
+    return j, (k if newline else j)
 
 
 def _scan_string(s: str, i: int, backslash: bool) -> int:
@@ -166,19 +183,26 @@ def _percent_end(s: str, i: int) -> int:
     """For the ``%`` at ``i``, return where its placeholder ends (spec 6.2, rule 11).
 
     Returns ``len(s)`` for a fail-safe case, so the rest of the input becomes one
-    ``?``, and ``-1`` when the ``%`` is an operator character.
+    ``?``, and ``-1`` when the ``%`` is an operator character. A quote after the
+    placeholder, directly or after a continuation gap, is a fail-safe case: a
+    value bound on the client fuses with that string.
     """
     m = _PCT_NAMED_RE.match(s, i)
     if m:
-        return len(s) if _IDENT_CHAR_RE.match(s, m.end()) else m.end()
-    if not s.startswith("%s", i):
+        if _IDENT_CHAR_RE.match(s, m.end()):
+            return len(s)
+        end = m.end()
+    elif s.startswith("%s", i):
+        end = i + 2
+        if _IDENT_CHAR_RE.match(s, end):
+            if s[end] in _DIGITS or s[end] == "$" or _PREFIXED_QUOTE_RE.match(s, end):
+                return len(s)
+            return -1
+    else:
         return -1
-    j = i + 2
-    if not _IDENT_CHAR_RE.match(s, j):
-        return j
-    if s[j] in _DIGITS or s[j] == "$" or _PREFIXED_QUOTE_RE.match(s, j):
+    if s.startswith("'", end) or _continuation(s, end) >= 0:
         return len(s)
-    return -1
+    return end
 
 
 def _operator_run(s: str, i: int, toks: list[_Tok]) -> int:
@@ -188,13 +212,14 @@ def _operator_run(s: str, i: int, toks: list[_Tok]) -> int:
     chars: list[str] = []
     while j < n and s[j] in _OP_CHARS and not s.startswith(("--", "/*"), j):
         if s.startswith("%%", j):  # the pyformat escape for one percent sign
-            chars.append("%")
-            j += 2
-            continue
-        if s[j] == "%" and _percent_end(s, j) >= 0:
+            step = 2
+        elif s[j] == "%" and _percent_end(s, j) >= 0:
             break
-        chars.append(s[j])
-        j += 1
+        else:
+            step = 1
+        if not (s[j] == "%" and chars and chars[-1] == "%"):  # consecutive percent signs: one %
+            chars.append(s[j])
+        j += step
     run = "".join(chars)
     if run == "?":
         toks.append((_LIT, "?"))
@@ -245,6 +270,7 @@ def _tokenize(s: str) -> list[_Tok]:
     """One left-to-right pass. Every literal becomes a ``_LIT`` or ``_NUM`` token."""
     toks: list[_Tok] = []
     brackets: list[str] = []  # open ``(`` and ``[``, innermost last
+    fuse = (-1, -1)  # where a placeholder would fuse with the last quote-delimited string
     n = len(s)
     i = 0
     while i < n:
@@ -274,6 +300,7 @@ def _tokenize(s: str) -> list[_Tok]:
             j = _scan_string(s, i, False)
             toks.append((_LIT, "?"))
             i = n if j < 0 else j
+            fuse = _fuse_points(s, i)
             continue
         if c == '"':
             j = _scan_quoted(s, i, '"', False)
@@ -303,7 +330,7 @@ def _tokenize(s: str) -> list[_Tok]:
             end = _percent_end(s, i)
             if end >= 0:
                 toks.append((_LIT, "?"))
-                i = end
+                i = n if i in fuse else end  # a bound value fuses with the string before it
                 continue
         if c == ":":
             tok, i = _colon(s, i, brackets)
@@ -327,11 +354,13 @@ def _tokenize(s: str) -> list[_Tok]:
                 j = _scan_string(s, end, low == "e")
                 toks.append((_LIT, "?"))
                 i = n if j < 0 else j
+                fuse = _fuse_points(s, i)
                 continue
             if len(word) == 1 and low == "u" and s.startswith("&'", end):
                 j = _scan_string(s, end + 1, False)
                 toks.append((_LIT, "?"))
                 i = n if j < 0 else j
+                fuse = _fuse_points(s, i)
                 continue
             if len(word) == 1 and low == "u" and s.startswith('&"', end):
                 j = _scan_quoted(s, end + 1, '"', False)
