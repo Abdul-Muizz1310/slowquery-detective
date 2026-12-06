@@ -38,9 +38,8 @@ TRUNCATED_SUFFIX: Final = " /* truncated */"
 
 StatementKind = Literal["select", "insert", "update", "delete", "merge", "utility"]
 
-# Token kinds. ``ws`` covers whitespace and comments. ``lit`` is anything that
+# Token kinds. Whitespace and comments make no token. ``lit`` is anything that
 # is written as ``?`` (strings, dollar quotes, fail-safe tails, placeholders).
-_WS = "ws"
 _LIT = "lit"
 _QID = "qid"
 _WORD = "word"
@@ -60,6 +59,7 @@ _NONE: Final = -1
 
 _DIGITS: Final = "0123456789"
 _WS_RE = re.compile(r"[ \t\n\r\f\v\x00]+")
+_LINE_COMMENT_RE = re.compile(r"--[^\n\r]*")
 # A word, and the identifier a number takes as junk: a letter, ``_`` or a
 # non-ASCII character (a non-ASCII digit too), then identifier characters.
 _WORD_RE = re.compile(r"[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_$\u0080-\U0010ffff]*")
@@ -85,8 +85,9 @@ _DRIVER_RE = re.compile(r"%%|%\(\w+\)s|%s")
 # it never is the second half of a ``%%`` pair.
 _DOLLAR_DRIVER_RE = re.compile(rf"\$(?:{_NAME})?(?:%s|%\(\w+\)s)")
 _OP_CHARS: Final = "+-*/<>=~!@#%^&|`?"
+_OP_RUN_RE = re.compile(r"[-+*/<>=~!@#%^&|`?]+")
 # A run holding one of these keeps its trailing sign; otherwise the sign splits off.
-_OP_SPECIAL: Final = "~!@#%^&|`?"
+_OP_SPECIAL: Final = frozenset("~!@#%^&|`?")
 _IDENT_CHAR_RE = re.compile(r"[A-Za-z0-9_$\u0080-\U0010ffff]")
 _INT_RE = re.compile(r"[0-9]{1,5}")  # longer integers are scrubbed (spec 6.2, rule 3)
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
@@ -96,7 +97,29 @@ _UNSTORABLE_RE = re.compile("[\x00\ud800-\udfff]")
 _Tok = tuple[str, str]  # (kind, text)
 
 _STRING_PREFIXES: Final = frozenset("ebxn")
+_PREFIX_LETTERS: Final = frozenset("eEbBxXnNuU")
 _DOTS: Final = (_OP, "..")
+_DOT: Final = (_PUNCT, ".")
+_SEMI: Final = (_PUNCT, ";")
+
+# The tokenizer dispatches on the class of a token's first character.
+_C_WORD, _C_SPACE, _C_PUNCT, _C_OP, _C_DIGIT, _C_QUOTE, _C_DQUOTE = range(7)
+_C_DOLLAR, _C_PERCENT, _C_COLON, _C_DOT, _C_DASH, _C_SLASH = range(7, 13)
+
+
+def _char_classes() -> dict[str, int]:
+    """The class of each ASCII character. Every other character starts a word."""
+    classes = dict.fromkeys(map(chr, range(128)), _C_PUNCT)
+    classes.update(dict.fromkeys("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_", _C_WORD))
+    classes.update(dict.fromkeys(" \t\n\r\f\v\x00", _C_SPACE))
+    classes.update(dict.fromkeys(_OP_CHARS, _C_OP))
+    classes.update(dict.fromkeys(_DIGITS, _C_DIGIT))
+    special = {"'": _C_QUOTE, '"': _C_DQUOTE, "$": _C_DOLLAR, "%": _C_PERCENT, ":": _C_COLON}
+    classes.update(special | {".": _C_DOT, "-": _C_DASH, "/": _C_SLASH})
+    return classes
+
+
+_CHAR_CLASS: Final = _char_classes()
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,8 +263,40 @@ def _percent_end(s: str, i: int) -> int:
     return end
 
 
+def _operator(s: str, i: int, toks: list[_Tok]) -> int:
+    """Read the operator at ``i`` into ``toks`` and return the index after it (rules 9, 11)."""
+    if i + 1 < len(s) and s[i + 1] in _OP_CHARS:
+        return _operator_run(s, i, toks)
+    c = s[i]
+    toks.append((_LIT, "?") if c == "?" else (_OP, c))  # a run of one character
+    return i + 1
+
+
 def _operator_run(s: str, i: int, toks: list[_Tok]) -> int:
     """Read the operator run at ``i`` into ``toks`` and return the index after it (rules 9, 11)."""
+    m = _OP_RUN_RE.match(s, i)
+    run = m.group() if m else s[i]
+    if "%" in run or "--" in run or "/*" in run:
+        run, j = _operator_run_slow(s, i)
+    else:
+        j = i + len(run)
+    if len(run) < 2:
+        toks.append((_LIT, "?") if run == "?" else (_OP, run))
+    elif _OP_SPECIAL.isdisjoint(run):
+        head = run.rstrip("+-") or run[0]
+        toks.append((_OP, head))
+        toks.extend((_OP, sign) for sign in run[len(head) :])  # one step, no rescan
+    else:
+        toks.append((_OP, run))
+    return j
+
+
+def _operator_run_slow(s: str, i: int) -> tuple[str, int]:
+    """Read an operator run that holds ``%``, ``--`` or ``/*``: return its text and end.
+
+    The run ends before ``--``, ``/*`` and a ``%`` that starts a placeholder.
+    Percent signs are read in pairs, and consecutive ones are written as one.
+    """
     n = len(s)
     j = i
     chars: list[str] = []
@@ -255,22 +310,22 @@ def _operator_run(s: str, i: int, toks: list[_Tok]) -> int:
         if not (s[j] == "%" and chars and chars[-1] == "%"):  # consecutive percent signs: one %
             chars.append(s[j])
         j += step
-    run = "".join(chars)
-    if run == "?":
-        toks.append((_LIT, "?"))
-    elif len(run) > 1 and not any(ch in _OP_SPECIAL for ch in run):
-        head = run.rstrip("+-") or run[0]
-        toks.append((_OP, head))
-        toks.extend((_OP, sign) for sign in run[len(head) :])  # one step, no rescan
-    else:
-        toks.append((_OP, run))
-    return j
+    return "".join(chars), j
+
+
+# Characters that end a number on the spot: no digit, letter, `_`, `$` or `.`
+# can extend it, give a dot back, or start a fail-safe after it (rule 7).
+_NUMBER_STOP: Final = frozenset(map(chr, range(128))) - frozenset(
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$."
+)
 
 
 def _number_end(s: str, i: int) -> int:
     """Return the index after the number at ``i``, or ``_FAIL`` (rule 7)."""
     m = _NUMBER_RE.match(s, i)
     end = m.end() if m else i + 1
+    if end == len(s) or s[end] in _NUMBER_STOP:
+        return end
     if s[end - 1] == "." and s.startswith(".", end):  # `N.` gives its dot back to `..`
         end -= 1
     digits = _DIGIT_RUN_RE.match(s, end)
@@ -278,10 +333,10 @@ def _number_end(s: str, i: int) -> int:
         end = digits.end()
     if _E_QUOTE_RE.match(s, end):  # older scanners read an E string, newer ones do not
         return _FAIL
-    if s.startswith("$", end) and (s[i : i + 2].lower() in ("0x", "0o", "0b") or "_" in s[i:end]):
-        return (
-            _FAIL  # older scanners read `0`, an identifier that takes the `$`, and a dollar quote
-        )
+    newer_form = s[i : i + 2].lower() in ("0x", "0o", "0b") or "_" in s[i:end]
+    if newer_form and s.startswith("$", end):
+        # Older scanners read `0`, an identifier that takes the `$`, and a dollar quote.
+        return _FAIL
     junk = _WORD_RE.match(s, end)
     return junk.end() if junk else end
 
@@ -313,55 +368,122 @@ def _colon(s: str, i: int, brackets: list[str]) -> tuple[_Tok, int]:
 def _tokenize(s: str) -> tuple[list[_Tok], str]:
     """One left-to-right pass. Every literal becomes a ``_LIT`` or ``_NUM`` token.
 
-    Returns the tokens and why the pass stopped early: ``_FAILSAFE``, ``_OPEN``
-    or ``""`` when it read the whole input. A token that runs to the end of the
-    input is always the last token.
+    Whitespace and comments make no token. Returns the tokens and why the pass
+    stopped early: ``_FAILSAFE``, ``_OPEN`` or ``""`` when it read the whole
+    input. A token that runs to the end of the input is always the last token.
     """
     toks: list[_Tok] = []
+    append = toks.append
+    classes = _CHAR_CLASS
+    word_match = _WORD_RE.match
     brackets: list[str] = []  # open ``(`` and ``[``, innermost last
     fuse = (-1, -1)  # where a placeholder would fuse with the last quote-delimited string
     n = len(s)
     i = 0
     while i < n:
         c = s[i]
-        m = _WS_RE.match(s, i)
-        if m:
-            toks.append((_WS, " "))
-            i = m.end()
-            continue
-        if c == "-" and s.startswith("--", i):
-            j = i
-            while j < n and s[j] not in "\n\r":
-                j += 1
-            toks.append((_WS, " "))
-            i = j
-            continue
-        if c == "/" and s.startswith("/*", i):
-            j = _scan_block_comment(s, i)
-            if j < 0:
-                return [*toks, (_LIT, "?")], _OPEN
-            toks.append((_WS, " "))
-            i = j
-            continue
-        if c == "'":
+        cls = classes.get(c, _C_WORD)
+        if cls == _C_WORD:
+            m = word_match(s, i)
+            end = m.end() if m else i + 1
+            if end == i + 1 and c in _PREFIX_LETTERS and end < n and s[end] in "'&":
+                low = c.lower()
+                if low in _STRING_PREFIXES and s[end] == "'":
+                    j = _scan_string(s, end, low == "e")
+                elif low == "u" and s.startswith("&'", end):
+                    j = _scan_string(s, end + 1, False)
+                elif low == "u" and s.startswith('&"', end):
+                    j = _scan_quoted(s, end + 1, '"', False)
+                    if j < 0:
+                        return [*toks, (_LIT, "?")], _OPEN
+                    append((_QID, s[i:j]))
+                    i = j
+                    continue
+                else:
+                    append((_WORD, low))
+                    i = end
+                    continue
+                if j == _FAIL:
+                    return [*toks, (_LIT, "?")], _FAILSAFE
+                if j < 0:
+                    return [*toks, (_LIT, "?")], _OPEN
+                append((_LIT, "?"))
+                i = j
+                fuse = _fuse_points(s, i)
+                continue
+            word = s[i:end]
+            append((_WORD, word.lower() if word.isascii() else word.translate(_ASCII_LOWER)))
+            i = end
+        elif cls == _C_SPACE:
+            m = _WS_RE.match(s, i)
+            i = m.end() if m else i + 1
+        elif cls == _C_PUNCT:
+            if c in "([":
+                brackets.append(c)
+            elif c in ")]" and brackets:
+                brackets.pop()
+            append((_PUNCT, c))
+            i += 1
+        elif cls == _C_OP:
+            i = _operator(s, i, toks)
+        elif cls == _C_DIGIT or (cls == _C_DOT and i + 1 < n and s[i + 1] in _DIGITS):
+            end = _number_end(s, i)
+            if end == _FAIL:
+                return [*toks, (_LIT, "?")], _FAILSAFE
+            append((_NUM, s[i:end]))
+            i = end
+        elif cls == _C_DOT:
+            if s.startswith("..", i):
+                append(_DOTS)
+                i += 2
+            else:
+                append(_DOT)
+                i += 1
+        elif cls == _C_QUOTE:
             j = _scan_string(s, i, False)
             if j < 0:
                 return [*toks, (_LIT, "?")], _OPEN
-            toks.append((_LIT, "?"))
+            append((_LIT, "?"))
             i = j
             fuse = _fuse_points(s, i)
-            continue
-        if c == '"':
+        elif cls == _C_DQUOTE:
             j = _scan_quoted(s, i, '"', False)
             if j < 0:
                 return [*toks, (_LIT, "?")], _OPEN
-            toks.append((_QID, s[i:j]))
+            append((_QID, s[i:j]))
             i = j
-            continue
-        if c == "$":
+        elif cls == _C_DASH:
+            if s.startswith("--", i):
+                m = _LINE_COMMENT_RE.match(s, i)
+                i = m.end() if m else n
+            else:
+                i = _operator(s, i, toks)
+        elif cls == _C_SLASH:
+            if s.startswith("/*", i):
+                j = _scan_block_comment(s, i)
+                if j < 0:
+                    return [*toks, (_LIT, "?")], _OPEN
+                i = j
+            else:
+                i = _operator(s, i, toks)
+        elif cls == _C_COLON:
+            tok, i = _colon(s, i, brackets)
+            if i == _FAIL:
+                return [*toks, tok], _FAILSAFE
+            append(tok)
+        elif cls == _C_PERCENT:
+            end = _percent_end(s, i)
+            if end == _FAIL or (end >= 0 and i in fuse):  # a bound value fuses with a string
+                return [*toks, (_LIT, "?")], _FAILSAFE
+            if end >= 0:
+                append((_LIT, "?"))
+                i = end
+            else:
+                i = _operator(s, i, toks)
+        else:  # _C_DOLLAR
             m = _DOLLAR_PARAM_RE.match(s, i)
             if m:
-                toks.append((_LIT, "?"))
+                append((_LIT, "?"))
                 i = m.end()
                 continue
             m = _DOLLAR_TAG_RE.match(s, i)
@@ -371,96 +493,22 @@ def _tokenize(s: str) -> tuple[list[_Tok], str]:
                     return [*toks, (_LIT, "?")], _OPEN
                 if _DOLLAR_DRIVER_RE.search(s, m.end(), close):  # a bound $1 closes the body early
                     return [*toks, (_LIT, "?")], _FAILSAFE
-                toks.append((_LIT, "?"))
+                append((_LIT, "?"))
                 i = close + len(m.group())
                 continue
             if _DOLLAR_DRIVER_RE.match(s, i):  # `$` + a bound $1 opens a dollar quote
                 return [*toks, (_LIT, "?")], _FAILSAFE
-            toks.append((_PUNCT, "$"))
+            append((_PUNCT, "$"))
             i += 1
-            continue
-        if c == "%":
-            end = _percent_end(s, i)
-            if end == _FAIL or (end >= 0 and i in fuse):  # a bound value fuses with a string
-                return [*toks, (_LIT, "?")], _FAILSAFE
-            if end >= 0:
-                toks.append((_LIT, "?"))
-                i = end
-                continue
-        if c == ":":
-            tok, i = _colon(s, i, brackets)
-            if i == _FAIL:
-                return [*toks, tok], _FAILSAFE
-            toks.append(tok)
-            continue
-        if c == "." and s.startswith("..", i):
-            toks.append(_DOTS)
-            i += 2
-            continue
-        if c in _DIGITS or (c == "." and i + 1 < n and s[i + 1] in _DIGITS):
-            end = _number_end(s, i)
-            if end == _FAIL:
-                return [*toks, (_LIT, "?")], _FAILSAFE
-            toks.append((_NUM, s[i:end]))
-            i = end
-            continue
-        m = _WORD_RE.match(s, i)
-        if m:
-            word = m.group()
-            end = m.end()
-            low = word.lower()
-            if len(word) == 1 and low in _STRING_PREFIXES and s.startswith("'", end):
-                j = _scan_string(s, end, low == "e")
-            elif len(word) == 1 and low == "u" and s.startswith("&'", end):
-                j = _scan_string(s, end + 1, False)
-            elif len(word) == 1 and low == "u" and s.startswith('&"', end):
-                j = _scan_quoted(s, end + 1, '"', False)
-                if j < 0:
-                    return [*toks, (_LIT, "?")], _OPEN
-                toks.append((_QID, s[i:j]))
-                i = j
-                continue
-            else:
-                toks.append((_WORD, word.translate(_ASCII_LOWER)))
-                i = end
-                continue
-            if j == _FAIL:
-                return [*toks, (_LIT, "?")], _FAILSAFE
-            if j < 0:
-                return [*toks, (_LIT, "?")], _OPEN
-            toks.append((_LIT, "?"))
-            i = j
-            fuse = _fuse_points(s, i)
-            continue
-        if c in _OP_CHARS:
-            i = _operator_run(s, i, toks)
-            continue
-        if c in "([":
-            brackets.append(c)
-        elif c in ")]" and brackets:
-            brackets.pop()
-        toks.append((_PUNCT, c))
-        i += 1
     return toks, ""
 
 
-def _sig(toks: list[_Tok], i: int) -> int:
-    """Index of the first non-whitespace token at or after ``i`` (``len`` when none)."""
-    n = len(toks)
-    while i < n and toks[i][0] in (_WS,):
-        i += 1
-    return i
-
-
 def _match_words(toks: list[_Tok], i: int, words: tuple[str, ...]) -> int:
-    """Return the index after ``words`` read at ``i`` (whitespace skipped), or ``-1``."""
-    j = i
-    for w in words:
-        j = _sig(toks, j)
-        if j >= len(toks) or toks[j] != (_WORD, w):
-            return -1
-        j += 1
-    return j
+    """Return the index after ``words`` read at ``i``, or ``-1``."""
+    j = i + len(words)
+    if j <= len(toks) and all(toks[i + k] == (_WORD, w) for k, w in enumerate(words)):
+        return j
+    return -1
 
 
 _TYPE_SUFFIXES: Final = (
@@ -469,22 +517,22 @@ _TYPE_SUFFIXES: Final = (
     ("precision",),
     ("varying",),
 )
+_SUFFIX_WORDS: Final = frozenset(suffix[0] for suffix in _TYPE_SUFFIXES)
 
 
 def _int_list(toks: list[_Tok], i: int) -> tuple[str, int] | None:
     """Read ``( int, int, ... )`` at ``i``. Return its text and the next index."""
-    j = _sig(toks, i)
-    if j >= len(toks) or toks[j] != (_PUNCT, "("):
+    n = len(toks)
+    if i >= n or toks[i] != (_PUNCT, "("):
         return None
-    j += 1
+    j = i + 1
     ints: list[str] = []
     while True:
-        j = _sig(toks, j)
-        if j >= len(toks) or toks[j][0] != _NUM or not _INT_RE.fullmatch(toks[j][1]):
+        if j >= n or toks[j][0] != _NUM or not _INT_RE.fullmatch(toks[j][1]):
             return None
         ints.append(toks[j][1])
-        j = _sig(toks, j + 1)
-        if j >= len(toks):
+        j += 1
+        if j >= n:
             return None
         if toks[j] == (_PUNCT, ","):
             j += 1
@@ -501,35 +549,26 @@ def _read_type(toks: list[_Tok], i: int) -> tuple[str, int] | None:
     starts at ``i``. Anything that is not an exact type shape is left to the
     main pass, where every number becomes ``?``.
     """
-    j = _sig(toks, i)
-    if j >= len(toks) or toks[j][0] not in (_WORD, _QID):
+    n = len(toks)
+    if i >= n or toks[i][0] not in (_WORD, _QID):
         return None
-    parts = [toks[j][1]]
-    j += 1
-    while True:  # qualified name
-        d = _sig(toks, j)
-        e = _sig(toks, d + 1)
-        if (
-            d < len(toks)
-            and toks[d] == (_PUNCT, ".")
-            and e < len(toks)
-            and toks[e][0] in (_WORD, _QID)
-        ):
-            parts.append("." + toks[e][1])
-            j = e + 1
-        else:
-            break
+    parts = [toks[i][1]]
+    j = i + 1
+    while j + 1 < n and toks[j] == _DOT and toks[j + 1][0] in (_WORD, _QID):  # qualified name
+        parts.append("." + toks[j + 1][1])
+        j += 2
     text = "".join(parts)
     seen_list = False
     while True:
         advanced = False
-        for suffix in _TYPE_SUFFIXES:
-            k = _match_words(toks, j, suffix)
-            if k >= 0:
-                text += " " + " ".join(suffix)
-                j = k
-                advanced = True
-                break
+        if j < n and toks[j][1] in _SUFFIX_WORDS:
+            for suffix in _TYPE_SUFFIXES:
+                k = _match_words(toks, j, suffix)
+                if k >= 0:
+                    text += " " + " ".join(suffix)
+                    j = k
+                    advanced = True
+                    break
         if advanced:
             continue
         if not seen_list:
@@ -540,16 +579,13 @@ def _read_type(toks: list[_Tok], i: int) -> tuple[str, int] | None:
                 seen_list = True
                 continue
         break
-    while True:  # array brackets with optional integers
-        o = _sig(toks, j)
-        if o >= len(toks) or toks[o] != (_PUNCT, "["):
-            break
-        k = _sig(toks, o + 1)
+    while j < n and toks[j] == (_PUNCT, "["):  # array brackets with optional integers
+        k = j + 1
         dim = ""
-        if k < len(toks) and toks[k][0] == _NUM and _INT_RE.fullmatch(toks[k][1]):
+        if k < n and toks[k][0] == _NUM and _INT_RE.fullmatch(toks[k][1]):
             dim = toks[k][1]
-            k = _sig(toks, k + 1)
-        if k < len(toks) and toks[k] == (_PUNCT, "]"):
+            k += 1
+        if k < n and toks[k] == (_PUNCT, "]"):
             text += "[" + dim + "]"
             j = k + 1
         else:
@@ -557,64 +593,59 @@ def _read_type(toks: list[_Tok], i: int) -> tuple[str, int] | None:
     return text, j
 
 
+_BOOL_NULL: Final = frozenset({"true", "false", "null"})
+
+
 def _transform(toks: list[_Tok]) -> list[_Tok]:
-    """Drop whitespace, apply the boolean, null and type-modifier rules."""
+    """Apply the boolean, null and type-modifier rules (spec 6.2, rules 2 and 3)."""
     out: list[_Tok] = []
+    append = out.append
     parens: list[bool] = []  # True for the parenthesis of ``cast(``
-    prev_words: list[str] = []  # last significant words, for ``is`` and ``is not``
+    w1 = w2 = ""  # the last two words in a row, for ``is``, ``is not`` and ``not``
     n = len(toks)
     i = 0
     while i < n:
-        kind, text = toks[i]
-        if kind in (_WS,):
-            i += 1
-            continue
-        if kind == _CAST:
-            out.append((kind, text))
-            got = _read_type(toks, i + 1)
-            if got is not None:
-                out.append((_TYPE, got[0]))
-                i = got[1]
-            else:
-                i += 1
-            prev_words = []
-            continue
+        tok = toks[i]
+        kind, text = tok
         if kind == _WORD:
-            if text in ("true", "false", "null"):
-                is_kw = (
-                    prev_words[-1:] == ["is"]
-                    or prev_words[-2:] == ["is", "not"]
-                    or (text == "null" and prev_words[-1:] == ["not"])
+            if text in _BOOL_NULL:
+                keep = (
+                    w1 == "is" or (w2 == "is" and w1 == "not") or (text == "null" and w1 == "not")
                 )
-                out.append((_WORD, text) if is_kw else (_LIT, "?"))
-                prev_words.append(text)
-                i += 1
-                continue
-            if text == "as" and parens and parens[-1]:
-                out.append((kind, text))
+                append(tok if keep else (_LIT, "?"))
+            elif text == "as" and parens and parens[-1]:
+                append(tok)
                 got = _read_type(toks, i + 1)
                 if got is not None:
-                    out.append((_TYPE, got[0]))
+                    append((_TYPE, got[0]))
                     i = got[1]
                 else:
                     i += 1
-                prev_words = []
+                w1 = w2 = ""
                 continue
-            prev_words.append(text)
-            del prev_words[:-2]
-            out.append((kind, text))
+            else:
+                append(tok)
+            w2, w1 = w1, text
             i += 1
             continue
-        prev_words = []
-        if kind == _PUNCT and text == "(":
-            is_cast = bool(out) and out[-1] == (_WORD, "cast")
-            parens.append(is_cast)
-        elif kind == _PUNCT and text == ")" and parens:
-            parens.pop()
+        w1 = w2 = ""
+        if kind == _CAST:
+            append(tok)
+            got = _read_type(toks, i + 1)
+            if got is not None:
+                append((_TYPE, got[0]))
+                i = got[1]
+            else:
+                i += 1
+            continue
         if kind == _NUM:
-            out.append((_LIT, "?"))
+            append((_LIT, "?"))
         else:
-            out.append((kind, text))
+            if tok == (_PUNCT, "("):
+                parens.append(bool(out) and out[-1] == (_WORD, "cast"))
+            elif tok == (_PUNCT, ")") and parens:
+                parens.pop()
+            append(tok)
         i += 1
     return out
 
@@ -799,13 +830,16 @@ def _scrub_routine(toks: list[_Tok], i: int, start: int, end: int, out: list[_To
 
 def _scrub_set_values(toks: list[_Tok]) -> list[_Tok]:
     """Replace each configuration value with one ``?``, statement by statement (spec 6.2, rule 10)."""
+    if _SET not in toks:  # every clause and SET statement holds the word `set`
+        return toks
     out: list[_Tok] = []
     n = len(toks)
     i = 0
     while i < n:
-        end = i
-        while end < n and toks[end] != (_PUNCT, ";"):
-            end += 1
+        try:
+            end = toks.index(_SEMI, i)
+        except ValueError:
+            end = n
         _scrub_statement(toks, i, end, out)
         out.extend(toks[end : end + 1])
         i = end + 1
@@ -923,28 +957,38 @@ def _same_rows(toks: list[_Tok], items: list[tuple[int, int]]) -> bool:
     return all(toks[a:b] == first for a, b in items[1:])
 
 
+_COLLAPSE_HEADS: Final = frozenset({"in", "array", "values"})
+
+
 def _collapse(toks: list[_Tok], cut: bool) -> list[_Tok]:
     """Collapse ``in(..)``, ``array[..]`` and ``values`` lists (C1 to C4).
 
     With ``cut`` set, the input was cut at the length cap, and a list that the
     cut leaves open collapses too (C4); the text ends there.
     """
+    heads = [k for k, (kind, text) in enumerate(toks) if text in _COLLAPSE_HEADS and kind == _WORD]
+    if not heads:
+        return toks
     out: list[_Tok] = []
     close = _close_index(toks) if cut else []
     n = len(toks)
-    i = 0
-    while i < n:
-        tok = toks[i]
-        opener = toks[i + 1] if i + 1 < n else None
+    i = 0  # toks[:i] are done
+    for h in heads:
+        if h < i:
+            continue
+        out.extend(toks[i:h])
+        i = h
+        tok = toks[h]
+        opener = toks[h + 1] if h + 1 < n else None
         if (tok == (_WORD, "in") and opener == (_PUNCT, "(")) or (
             tok == (_WORD, "array") and opener == (_PUNCT, "[")
         ):
             close_char = ")" if tok[1] == "in" else "]"
-            rows = tok[1] == "in" and i + 2 < n and toks[i + 2] == (_PUNCT, "(")
-            items, stop, closed = _read_items(toks, i + 2, close_char, rows)
+            rows = tok[1] == "in" and h + 2 < n and toks[h + 2] == (_PUNCT, "(")
+            items, stop, closed = _read_items(toks, h + 2, close_char, rows)
             uniform = bool(items) and (not rows or _same_rows(toks, items))
             if closed and len(items) >= 2 and uniform:
-                out.extend(toks[i : i + 2])
+                out.extend(toks[h : h + 2])
                 out.extend(toks[items[0][0] : items[0][1]])
                 out.append(toks[stop])
                 i = stop + 1
@@ -953,14 +997,14 @@ def _collapse(toks: list[_Tok], cut: bool) -> list[_Tok]:
                 cut
                 and not closed
                 and uniform
-                and close[i + 1] < 0
+                and close[h + 1] < 0
                 and _no_top_level_comma(toks, stop, close)
             ):
-                out.extend(toks[i : i + 2])
+                out.extend(toks[h : h + 2])
                 out.extend(toks[items[0][0] : items[0][1]])
                 return out  # C4: the rest of the list is the cut
         elif tok == (_WORD, "values") and opener == (_PUNCT, "("):
-            items, rest = _read_rows(toks, i + 1)
+            items, rest = _read_rows(toks, h + 1)
             if items and _same_rows(toks, items):
                 if cut and (
                     rest == n or (rest >= 0 and toks[rest] == (_PUNCT, "(") and close[rest] < 0)
@@ -974,37 +1018,39 @@ def _collapse(toks: list[_Tok], cut: bool) -> list[_Tok]:
                     i = items[-1][1]
                     continue
         out.append(tok)
-        i += 1
+        i = h + 1
+    out.extend(toks[i:])
     return out
 
 
+# Spacing (spec 6.2, rule 4). Each of these texts belongs to one token kind only
+# (`(`, `[`, `.`, `)`, `]`, `,`, `;` and `:` to punctuation, `::` to the cast,
+# `..` to the range dots), so the rules can test the text alone.
 _NO_SPACE_AFTER: Final = frozenset({"(", "[", ".", "::"})
 _NO_SPACE_BEFORE: Final = frozenset({")", "]", ",", ".", "::", ";"})
-
-
-def _glued(prev: _Tok, tok: _Tok) -> bool:
-    """True when no space separates ``prev`` and ``tok`` (spec 6.2, rule 4)."""
-    if _DOTS in (prev, tok) or prev == tok == (_PUNCT, "."):
-        return False  # `..` keeps a space on each side, and two dots never read as `..`
-    if tok[0] == _CAST and prev == (_PUNCT, ":"):
-        return False  # keeps `a : ::b` a fixed point
-    if prev[0] in (_PUNCT, _CAST) and prev[1] in _NO_SPACE_AFTER:
-        return True
-    if tok[0] in (_PUNCT, _CAST) and tok[1] in _NO_SPACE_BEFORE:
-        return True
-    if tok[0] == _PUNCT and tok[1] in ("(", "[") and prev[0] in (_WORD, _QID, _TYPE):
-        return True
-    return tok == (_PUNCT, "[") and prev[1] in (")", "]")
+_NAME_KINDS: Final = frozenset({_WORD, _QID, _TYPE})
 
 
 def _render(toks: list[_Tok]) -> str:
-    parts: list[str] = []
-    prev: _Tok | None = None
-    for tok in toks:
-        if prev is not None and not _glued(prev, tok):
-            parts.append(" ")
-        parts.append(tok[1])
-        prev = tok
+    if not toks:
+        return ""
+    parts = [toks[0][1]]
+    append = parts.append
+    prev_kind, prev = toks[0]
+    for kind, text in toks[1:]:
+        if text == ".." or prev == ".." or (text == "." and prev == "."):
+            append(" ")  # `..` keeps a space on each side, and two dots never read as `..`
+        elif text == "::" and prev == ":":
+            append(" ")  # keeps `a : ::b` a fixed point
+        elif not (
+            prev in _NO_SPACE_AFTER
+            or text in _NO_SPACE_BEFORE
+            or (text in ("(", "[") and kind == _PUNCT and prev_kind in _NAME_KINDS)
+            or (text == "[" and kind == _PUNCT and prev in (")", "]"))
+        ):
+            append(" ")
+        append(text)
+        prev_kind, prev = kind, text
     return "".join(parts)
 
 
@@ -1021,14 +1067,18 @@ def normalize(sql: str) -> Normalized:
     toks, stopped = _tokenize(sql[:MAX_INPUT_CHARS])
     toks = _scrub_set_values(_transform(toks))
     toks = _collapse(toks, cut=long_input and stopped != _FAILSAFE)
-    while toks and toks[-1] == (_PUNCT, ";"):
-        toks.pop()
+    end = len(toks)
+    while end and toks[end - 1] == _SEMI:
+        end -= 1
     start = 0
-    while start < len(toks) and toks[start] == (_PUNCT, ";"):
+    while start < end and toks[start] == _SEMI:
         start += 1
-    toks = toks[start:]
-    multi = any(t == (_PUNCT, ";") for t in toks)
-    text = _UNSTORABLE_RE.sub("�", _render(toks))
+    if start or end < len(toks):
+        toks = toks[start:end]
+    multi = _SEMI in toks
+    text = _render(toks)
+    if "\x00" in text or not text.isascii():
+        text = _UNSTORABLE_RE.sub("�", text)
     truncated = long_input or bool(stopped)
     if truncated:
         text += TRUNCATED_SUFFIX
