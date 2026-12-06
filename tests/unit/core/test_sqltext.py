@@ -448,6 +448,28 @@ def test_PV_19_no_string_content_survives_a_glued_boundary(sql: str, expected: s
         assert content not in got.lower()
 
 
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("select E'a'%s'\\' qzsecret'", "select ? ?"),
+        ("select E'a'\n%s\n'\\' qzsecret'", "select ? ?"),
+        ("select %s'\\' qzsecret'", "select ?"),
+        ("select %(n)s\n'\\' qzsecret'", "select ?"),
+        ("select 'a'%s", "select ? ?"),
+        ("select 'a' %s", "select ? ?"),
+        ("select 'a', %s, 'b'", "select ?, ?, ?"),
+        ("select x from t where a = 'x'\nand b = %s", "select x from t where a = ? and b = ?"),
+        ("select $$a$$%s", "select ? ?"),
+        ('select "q"%s', 'select "q" ?'),
+    ],
+)
+def test_PV_19_a_placeholder_next_to_a_string_fails_safe(sql: str, expected: str) -> None:
+    """Spec 6.2 rule 11: client-side binding fuses a quoted value with a neighboring string."""
+    got = norm(sql)
+    assert got == expected
+    assert "qzsecret" not in got
+
+
 def test_PV_19_a_dollar_quote_after_a_number_is_one_statement() -> None:
     got = normalize("SELECT 7$$ ; DROP TABLE qzjx; $$")
     assert got.text == "select ? ?"
@@ -534,6 +556,11 @@ def test_PV_18_other_set_forms_keep_their_text(sql: str, expected: str) -> None:
         ("select a %%s from t", "select a % s from t"),
         ("select a %% 2 from t", "select a % ? from t"),
         ("select a % $1 from t", "select a % ? from t"),
+        ("select a %%%% b", "select a % b"),
+        ("select a %%% b", "select a % b"),
+        ("select a %%%%s from t", "select a % s from t"),
+        ("select a %%%%%s from t", "select a % ? from t"),
+        ("select a %%=%% b", "select a %=% b"),
         ("select a =% s from t", "select a =% s from t"),
         ("select id%shard_count from t", "select id % shard_count from t"),
         ("SELECT ²a FROM t", "select ²a from t"),

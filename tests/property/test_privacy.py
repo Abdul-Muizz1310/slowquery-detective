@@ -174,11 +174,7 @@ def test_PV_08_a_literal_followed_by_arbitrary_text_never_leaks(tail: str, senti
 @given(st.text(max_size=200))
 def test_PV_08_normalize_never_raises_and_is_idempotent_on_its_output(text: str) -> None:
     once = normalize(text)
-    if "/* truncated */" in once.text or "%%%" in text:
-        # Rule 11 writes each `%%` pair as one `%`, so three `%` in a row give `%%`,
-        # which a second pass reads as one more pair.
-        return
-    assert once.text == normalize(once.text).text
+    assert once.text == normalize(once.text).text or "/* truncated */" in once.text
 
 
 @settings(max_examples=EXAMPLES, deadline=None)

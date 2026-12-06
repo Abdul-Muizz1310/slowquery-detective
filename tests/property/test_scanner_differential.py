@@ -3,8 +3,9 @@
 Hypothesis glues atoms (strings in every form, numbers, placeholders,
 identifiers, keywords, operators and comments) into token soup. ``pglast``
 (a test-only dependency) runs the real PostgreSQL scanner over each reading of
-the text. Every sentinel run that the scanner places inside a constant or a
-comment must be absent from the normalized text.
+the text: as written, and with each pyformat placeholder bound as ``$1``,
+``'v'`` and `` E'v'``. Every sentinel run that the scanner places inside a
+constant or a comment must be absent from the normalized text.
 
 Sentinels are letter runs from ``QXZJWK`` and digit runs from ``789``. No
 identifier, keyword or operator atom holds such a run, and every other number
@@ -96,7 +97,7 @@ def dollar_strings(draw: st.DrawFn) -> str:
 def strings(draw: st.DrawFn) -> str:
     a = draw(bodies())
     b = draw(bodies())
-    form = draw(st.integers(min_value=0, max_value=12))
+    form = draw(st.integers(min_value=0, max_value=17))
     return [
         f"'{_q(a)}'",
         f"E'{_qe(a)}'",
@@ -111,6 +112,14 @@ def strings(draw: st.DrawFn) -> str:
         f"E'{_qe(a)}'\n'{_qe(b)}'",
         f"E'{_qe(a)}' -- c\n'{_qe(b)}'",
         draw(dollar_strings()),
+        # An E-escaped body in plain quotes: a later segment of an E string, which a
+        # bound value can fuse with the segment before it. An escaped quote is where
+        # the plain reading ends early.
+        f"'{_qe(a)}'",
+        f"'{_qe(chr(39) + a)}'",
+        f"'{_qe(chr(39) + a)}'",
+        f"'{_qe(a + chr(39) + b)}'",
+        f"'{_qe(a + chr(39) + b)}'",
     ][form]
 
 
@@ -145,7 +154,7 @@ def comments(draw: st.DrawFn) -> str:
     return draw(st.sampled_from([f"-- {s}\n", f"/* {s} */", f"/* a /* {s} */ b */"]))
 
 
-PLACEHOLDERS = ["$1", "$22", "%s", "%(a)s", ":p"]
+PLACEHOLDERS = ["$1", "$22", "%s", "%s", "%(a)s", "%(a)s", ":p"]
 IDENTIFIERS = [
     "a",
     "col1",
@@ -208,11 +217,14 @@ def soups(draw: st.DrawFn) -> str:
 
 
 _PYFORMAT_RE = re.compile(r"%%|%\(\w+\)s|%s")
+# What a driver puts where a placeholder was: a server-side parameter, a bound
+# string, and a bound string that holds a backslash (psycopg2 adds the space).
+BINDINGS = ["$1", "'v'", " E'v'"]
 
 
-def pyformat_reading(text: str) -> str:
-    """The text Postgres sees after a pyformat driver binds every parameter."""
-    return _PYFORMAT_RE.sub(lambda m: "%" if m.group() == "%%" else "$1", text)
+def pyformat_reading(text: str, value: str = "$1") -> str:
+    """The text Postgres sees after a pyformat driver binds every parameter as ``value``."""
+    return _PYFORMAT_RE.sub(lambda m: "%" if m.group() == "%%" else value, text)
 
 
 def sensitive_runs(text: str) -> set[str] | None:
@@ -238,7 +250,7 @@ def sensitive_runs(text: str) -> set[str] | None:
 @settings(max_examples=1000, deadline=None)
 @given(soups())
 def test_PV_17_no_constant_or_comment_text_survives_the_scanner_reading(text: str) -> None:
-    readings = {text, pyformat_reading(text)}
+    readings = {text} | {pyformat_reading(text, value) for value in BINDINGS}
     found = [runs for runs in map(sensitive_runs, readings) if runs is not None]
     assume(found)
     out = normalize(text).text.lower()
