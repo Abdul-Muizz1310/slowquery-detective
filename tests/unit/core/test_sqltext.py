@@ -1,6 +1,6 @@
 """Spec 08 sections 6.2, 6.3 and 7: the tokenizer, keyword form and quiet parsing.
 
-Cases PV-01 to PV-07, PV-16, PV-18, PV-19, FP-36, FP-37 and BD-18. PV-04 asserts the statement kind here; the spy
+Cases PV-01 to PV-07, PV-16, PV-18 to PV-20, FP-36 to FP-38 and BD-18. PV-04 asserts the statement kind here; the spy
 form (zero sqlglot calls) belongs to the fingerprint rewrite of Task 4.
 """
 
@@ -416,29 +416,50 @@ def test_PV_05_long_type_modifier_numbers_are_scrubbed(sql: str, expected: str) 
             "select * from t where a = ? ? and b = ?",
         ),
         ("select 1$1", "select ? ?"),
-        ("select 1a$$ x $$", "select ? x ?"),
+        ("select 1a$$ x $$", "select ? x ? /* truncated */"),
         ("select 0b1987654", "select ?"),
-        ("select 0x1f$$ a b$$", "select ? ?"),
+        ("select 0x1f$$ a b$$", "select ? /* truncated */"),
         # A `.` and a digit start a number after a word too (rule 7).
         ("select a.987654", "select a ?"),
         ("select t.5.E'\\' qzjx secret'", "select t ?.?"),
         ("select t.5.$$ qzjx secret $$", "select t ?.?"),
         # A number glued to an E string fails safe (rule 7).
-        ("select 1E'a\\'qzjx secret'", "select ?"),
+        ("select 1E'a\\'qzjx secret'", "select ? /* truncated */"),
         # Placeholders glued to `$`, a digit or a string prefix fail safe (rule 11).
-        ("SELECT 10 %(m)s$$, $$ qzjx secret $$ FROM t", "select ? ?"),
-        ("select a %(b)s1 from t", "select a ?"),
-        ("select %sE'\\' zq'", "select ?"),
-        ("%(m)sE'\\''zjz'", "?"),
+        ("SELECT 10 %(m)s$$, $$ qzjx secret $$ FROM t", "select ? ? /* truncated */"),
+        ("select a %(b)s1 from t", "select a ? /* truncated */"),
+        ("select %sE'\\' zq'", "select ? /* truncated */"),
+        ("%(m)sE'\\''zjz'", "? /* truncated */"),
         # Colons before a string and before a name that holds `$` (rule 11).
         ("select a[:E'\\' zqsecret \\'']", "select a[: ?]"),
-        ("SELECT arr[:n$q$], $q$ qzjx secret $q$ FROM t", "select arr[?"),
-        ("CREATE VIEW v AS SELECT a[1 :b$$], 'x$$ zqsent' FROM t", "create view v as select a[? ?"),
+        ("SELECT arr[:n$q$], $q$ qzjx secret $q$ FROM t", "select arr[? /* truncated */"),
+        (
+            "CREATE VIEW v AS SELECT a[1 :b$$], 'x$$ zqsent' FROM t",
+            "create view v as select a[? ? /* truncated */",
+        ),
         (
             "CREATE VIEW v AS SELECT a[1 :e'\\'zqsent'] FROM t",
             "create view v as select a[? : ?] from t",
         ),
         ("select :name, :E'\\' zq \\''", "select ?, : ?"),
+        # A `$` or `$tag` before a driver placeholder (rule 11).
+        ("select $%s zqone $$", "select ? /* truncated */"),
+        ("select $x%(n)s zqone $x$ as c", "select ? /* truncated */"),
+        ("select $q$ a $q%s, x, $q$ zqsec $q$", "select ? /* truncated */"),
+        ("select $$ a $%s b $$, zq", "select ? /* truncated */"),
+        ("select $$ a %s b $$, c", "select ?, c"),
+        ("select $$ a $%%s b $$, c", "select ?, c"),
+        ("select abc$%s", "select abc$ ?"),
+        # A driver placeholder inside an E string (rule 11).
+        ("select E'a\\%s' || zqmid || ' as c", "select ? /* truncated */"),
+        ("select E'a'\n'\\%s', zqmid, 'b''", "select ? /* truncated */"),
+        ("select E'%s\\''qzjx'", "select ? /* truncated */"),
+        ("select E'\\%s--E'zqaaa", "select ? /* truncated */"),
+        ("select E'a%%s', b", "select ?, b"),
+        ("select 'a\\%s', b", "select ?, b"),
+        # A newer number form glued to `$` (rule 7).
+        ("select 0x1F$$, zqa, $$ zqb $$", "select ? /* truncated */"),
+        ("select 1_000$$, zqa, $$ zqb $$", "select ? /* truncated */"),
     ],
 )
 def test_PV_19_no_string_content_survives_a_glued_boundary(sql: str, expected: str) -> None:
@@ -451,11 +472,11 @@ def test_PV_19_no_string_content_survives_a_glued_boundary(sql: str, expected: s
 @pytest.mark.parametrize(
     ("sql", "expected"),
     [
-        ("select E'a'%s'\\' qzsecret'", "select ? ?"),
-        ("select E'a'\n%s\n'\\' qzsecret'", "select ? ?"),
-        ("select %s'\\' qzsecret'", "select ?"),
-        ("select %(n)s\n'\\' qzsecret'", "select ?"),
-        ("select 'a'%s", "select ? ?"),
+        ("select E'a'%s'\\' qzsecret'", "select ? ? /* truncated */"),
+        ("select E'a'\n%s\n'\\' qzsecret'", "select ? ? /* truncated */"),
+        ("select %s'\\' qzsecret'", "select ? /* truncated */"),
+        ("select %(n)s\n'\\' qzsecret'", "select ? /* truncated */"),
+        ("select 'a'%s", "select ? ? /* truncated */"),
         ("select 'a' %s", "select ? ?"),
         ("select 'a', %s, 'b'", "select ?, ?, ?"),
         ("select x from t where a = 'x'\nand b = %s", "select x from t where a = ? and b = ?"),
@@ -498,12 +519,36 @@ def test_PV_19_a_dollar_quote_after_a_number_is_one_statement() -> None:
         ),
         (
             "CREATE FUNCTION f() RETURNS int LANGUAGE sql SET x.y = hunter2secret AS 'select 1'",
-            "create function f() returns int language sql set x.y = ?",
+            "create function f() returns int language sql set x.y = ? as ?",
         ),
         (
             "ALTER FUNCTION f() SET search_path = a, b SECURITY DEFINER",
-            "alter function f() set search_path = ?",
+            "alter function f() set search_path = ? security definer",
         ),
+        (
+            "CREATE FUNCTION f() RETURNS int SET search_path = pg_catalog AS $$ select 1 $$ LANGUAGE plpgsql",
+            "create function f() returns int set search_path = ? as ? language plpgsql",
+        ),
+        (
+            "CREATE OR REPLACE FUNCTION f() RETURNS int SET a.b = 'x' SET c.d TO y, z LANGUAGE sql RETURN 1",
+            "create or replace function f() returns int set a.b = ? set c.d to ? language sql return ?",
+        ),
+        ("ALTER FUNCTION f() SET x = -5 COST 10", "alter function f() set x = ? cost ?"),
+        (
+            "ALTER PROCEDURE p() SET app.k = zqv SECURITY INVOKER",
+            "alter procedure p() set app.k = ? security invoker",
+        ),
+        ("ALTER ROUTINE p SET TIME ZONE utc", "alter routine p set time zone ?"),
+        (
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql SET x TO a BEGIN ATOMIC SELECT 1; END",
+            "create function f() returns int language sql set x to ? begin atomic select ?; end",
+        ),
+        ("ALTER ROLE ALL SET app.k = zqv", "alter role all set app.k = ?"),
+        (
+            "ALTER ROLE r IN DATABASE d SET app.k TO zqv",
+            "alter role r in database d set app.k to ?",
+        ),
+        ("ALTER USER u SET app.k = zqv", "alter user u set app.k = ?"),
         (
             "SET x = 1; ALTER ROLE r SET y TO zqv; SELECT 2",
             "set x = ?; alter role r set y to ?; select ?",
@@ -541,6 +586,20 @@ def test_PV_18_configuration_values_become_a_placeholder(sql: str, expected: str
             "set transaction isolation level serializable",
         ),
         ("SET CONSTRAINTS ALL DEFERRED", "set constraints all deferred"),
+        (
+            "CREATE PROCEDURE p(a int) LANGUAGE sql BEGIN ATOMIC UPDATE t SET c = c + 1 WHERE id = a; END",
+            "create procedure p(a int) language sql begin atomic update t set c = c + ? where id = a; end",
+        ),
+        (
+            "CREATE RULE r AS ON UPDATE TO t DO INSTEAD UPDATE u SET a = new.a WHERE u.id = old.id",
+            "create rule r as on update to t do instead update u set a = new.a where u.id = old.id",
+        ),
+        (
+            "CREATE TABLE t AS WITH x AS (UPDATE u SET a = b RETURNING *) SELECT * FROM x",
+            "create table t as with x as(update u set a = b returning *) select * from x",
+        ),
+        ("ALTER TABLE set RENAME TO settings", "alter table set rename to settings"),
+        ("ALTER ROLE set RENAME TO x", "alter role set rename to x"),
     ],
 )
 def test_PV_18_other_set_forms_keep_their_text(sql: str, expected: str) -> None:
@@ -623,6 +682,108 @@ def test_FP_37_a_cast_after_a_lone_colon_is_a_fixed_point() -> None:
     once = norm("select a: ::b")
     assert once == "select a : ::b"
     assert norm(once) == once
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("..1.e789", ".. ?"),
+        ("select a..5.E789 from t", "select a .. ? from t"),
+        ("select a[1..2.e789]", "select a[? .. ?]"),
+        ("select 1..2", "select ? .. ?"),
+        ("select a. .b", "select a. .b"),
+        ("select json_object('a':x)", "select json_object(? : x)"),
+        ("select json_object('a':f(x))", "select json_object(? : f(x))"),
+        ('select "k":v', 'select "k" : v'),
+    ],
+)
+def test_FP_37_range_dots_and_a_colon_after_a_quote(sql: str, expected: str) -> None:
+    assert norm(sql) == expected
+    assert norm(expected) == expected
+
+
+def test_FP_37_a_colon_after_a_quote_keeps_the_name() -> None:
+    assert norm("select json_object('a':x)") != norm("select json_object('a':y)")
+
+
+def test_FP_38_identical_composite_rows_collapse() -> None:
+    assert norm("select t.id from t where (t.id, t.n) in (($1, $2), ($3, $4))") == (
+        "select t.id from t where(t.id, t.n) in((?, ?))"
+    )
+    assert norm("select t.id from t where (t.id, t.n) in (($1, $2), ($3, t.x))") == (
+        "select t.id from t where(t.id, t.n) in((?, ?), (?, t.x))"
+    )
+
+
+def _in_list(items: list[str], pad: int = 0) -> str:
+    return "select x" + " " * pad + " from t where id in (" + ", ".join(items) + ")"
+
+
+@pytest.mark.parametrize("count", [20_000, 30_000])
+def test_FP_38_a_bound_list_past_the_cap_collapses(count: int) -> None:
+    got = normalize(_in_list([f"${k}::INTEGER" for k in range(1, count + 1)]))
+    assert got.truncated
+    assert got.text == "select x from t where id in(?::integer /* truncated */"
+
+
+def test_FP_38_inline_lists_past_the_cap_give_one_text() -> None:
+    a = normalize(_in_list([str(k) for k in range(1, 20_000)]))
+    b = normalize(_in_list([str(k * 7919 % 100_003) for k in range(1, 20_000)]))
+    assert a.text == b.text == "select x from t where id in(? /* truncated */"
+
+
+def test_FP_38_psycopg_list_cut_inside_a_placeholder_collapses() -> None:
+    items = [f"%(id_1_{k})s::BIGINT" for k in range(1, 3_001)]
+    for pad in range(24):  # moves the cut across one whole element, placeholder included
+        sql = _in_list(items, pad)
+        assert len(sql) > MAX_INPUT_CHARS
+        assert normalize(sql).text == "select x from t where id in(?::bigint /* truncated */"
+
+
+def test_FP_38_values_rows_past_the_cap_collapse() -> None:
+    rows = ", ".join(f"(${2 * k + 1}, ${2 * k + 2})" for k in range(10_000))
+    got = normalize("insert into t (a, b) values " + rows)
+    assert got.truncated
+    assert got.text == "insert into t(a, b) values(?, ?) /* truncated */"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select 1E'a\\'qzjx secret'",
+        "select %sE'\\' zq'",
+        "select 'a'%s",
+        "select 'abc",
+        "select /* open",
+        "select $q$ open",
+        'select "open',
+    ],
+)
+def test_PV_20_a_fail_safe_or_an_unterminated_token_cuts_the_text(sql: str) -> None:
+    got = normalize(sql)
+    assert got.truncated
+    assert got.text.endswith(TRUNCATED_SUFFIX)
+
+
+def test_PV_20_a_cut_never_hides_a_second_statement() -> None:
+    got = normalize("select 'a'%s; drop table t")
+    assert got.text == "select ? ? /* truncated */"
+    assert got.truncated
+    assert not normalize("select 'a' %s").truncated
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ('select "a\x00b" from t', 'select "a\ufffdb" from t'),
+        ("select \ud800", "select \ufffd"),
+        ('select "\udc80"', 'select "\ufffd"'),
+    ],
+)
+def test_PV_20_the_output_is_always_storable(sql: str, expected: str) -> None:
+    got = norm(sql)
+    assert got == expected
+    got.encode("utf-8")
 
 
 @pytest.mark.parametrize("char", list(string.punctuation))

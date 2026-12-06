@@ -1,4 +1,4 @@
-"""Spec 08 section 7.2: PV-05 (hostile shapes), PV-08, PV-09 and PV-11.
+"""Spec 08 section 7.2: PV-05 (hostile shapes), PV-08, PV-09, PV-11 and PV-20.
 
 Every property runs at least 200 examples. A literal is a sentinel of at least
 four characters from an alphabet no template word can contain, so a substring
@@ -175,6 +175,21 @@ def test_PV_08_a_literal_followed_by_arbitrary_text_never_leaks(tail: str, senti
 def test_PV_08_normalize_never_raises_and_is_idempotent_on_its_output(text: str) -> None:
     once = normalize(text)
     assert once.text == normalize(once.text).text or "/* truncated */" in once.text
+
+
+# Any code point, surrogates included, with quotes, NUL and lone surrogates up front.
+# A list keeps the weights of one_of; st.text() would merge the two alphabets.
+_any_char = st.one_of(
+    st.characters(exclude_categories=()), st.sampled_from(['"', "\x00", "\ud800", "\udc80"])
+)
+
+
+@settings(max_examples=EXAMPLES, deadline=None)
+@given(st.lists(_any_char, max_size=200).map("".join))
+def test_PV_20_the_output_always_encodes_and_holds_no_nul(text: str) -> None:
+    out = normalize(text).text
+    out.encode("utf-8")
+    assert "\x00" not in out
 
 
 @settings(max_examples=EXAMPLES, deadline=None)
