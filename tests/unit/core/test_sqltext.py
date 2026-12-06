@@ -1,12 +1,14 @@
 """Spec 08 sections 6.2, 6.3 and 7: the tokenizer, keyword form and quiet parsing.
 
-Cases PV-01 to PV-07 and PV-16. PV-04 asserts the statement kind here; the spy
+Cases PV-01 to PV-07, PV-16, PV-18, PV-19, FP-36, FP-37 and BD-18. PV-04 asserts the statement kind here; the spy
 form (zero sqlglot calls) belongs to the fingerprint rewrite of Task 4.
 """
 
 from __future__ import annotations
 
 import logging
+import string
+import time
 from collections.abc import Iterator
 
 import pytest
@@ -225,6 +227,8 @@ def test_PV_05_bool_and_null_words() -> None:
     assert norm("SELECT a IS NULL, a IS NOT NULL, a IS TRUE, a = true, b = NULL") == (
         "select a is null, a is not null, a is true, a = ?, b = ?"
     )
+    assert norm("CREATE TABLE t (a int NOT NULL)") == "create table t(a int not null)"
+    assert norm("SELECT a WHERE NOT true") == "select a where not ?"
 
 
 def test_PV_05_collapse_lists() -> None:
@@ -308,15 +312,25 @@ def test_PV_05_statement_kinds() -> None:
         "SELECT %(nm)s987654",
         "SELECT 1e5e987654",
         "SELECT 12abc987654",
-        f"SELECT x::numeric({ARABIC})",
-        f"SELECT x::int[{ARABIC}]",
-        f"SELECT {ARABIC}",
     ],
 )
 def test_PV_05_no_digit_is_emitted_verbatim(sql: str) -> None:
     text = norm(sql)
     assert not any(ch.isdigit() for ch in text), text
     assert "987654" not in text
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (f"SELECT x::numeric({ARABIC})", f"select x::numeric({ARABIC})"),
+        (f"SELECT x::int[{ARABIC}]", f"select x::int[{ARABIC}]"),
+        (f"SELECT {ARABIC}", f"select {ARABIC}"),
+    ],
+)
+def test_PV_05_a_non_ascii_digit_is_an_identifier_character(sql: str, expected: str) -> None:
+    """Spec 6.2 rule 7: Postgres reads a token that starts with a non-ASCII digit as a word."""
+    assert norm(sql) == expected
 
 
 def test_PV_05_trailing_identifier_characters_fold_into_the_number() -> None:
@@ -384,6 +398,212 @@ def test_PV_01_set_values_are_always_a_placeholder(sql: str, expected: str) -> N
 )
 def test_PV_05_long_type_modifier_numbers_are_scrubbed(sql: str, expected: str) -> None:
     assert norm(sql) == expected
+
+
+# --------------------------------------------------------------------------
+# Fix round 2: token boundaries of the PostgreSQL scanner (spec 6.2, rules 7 to 11)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        # A number ends before a `$` (rule 7).
+        ("select 1$$ secret value$$", "select ? ?"),
+        ("CREATE ROLE r PASSWORD 1$$ zqsent$$", "create role r password ? ?"),
+        (
+            "SELECT * FROM t WHERE a = 1.5$tag$zqxvk gorbulate$tag$ AND b = 2",
+            "select * from t where a = ? ? and b = ?",
+        ),
+        ("select 1$1", "select ? ?"),
+        ("select 1a$$ x $$", "select ? x ?"),
+        ("select 0b1987654", "select ?"),
+        ("select 0x1f$$ a b$$", "select ? ?"),
+        # A `.` and a digit start a number after a word too (rule 7).
+        ("select a.987654", "select a ?"),
+        ("select t.5.E'\\' qzjx secret'", "select t ?.?"),
+        ("select t.5.$$ qzjx secret $$", "select t ?.?"),
+        # A number glued to an E string fails safe (rule 7).
+        ("select 1E'a\\'qzjx secret'", "select ?"),
+        # Placeholders glued to `$`, a digit or a string prefix fail safe (rule 11).
+        ("SELECT 10 %(m)s$$, $$ qzjx secret $$ FROM t", "select ? ?"),
+        ("select a %(b)s1 from t", "select a ?"),
+        ("select %sE'\\' zq'", "select ?"),
+        ("%(m)sE'\\''zjz'", "?"),
+        # Colons before a string and before a name that holds `$` (rule 11).
+        ("select a[:E'\\' zqsecret \\'']", "select a[: ?]"),
+        ("SELECT arr[:n$q$], $q$ qzjx secret $q$ FROM t", "select arr[?"),
+        ("CREATE VIEW v AS SELECT a[1 :b$$], 'x$$ zqsent' FROM t", "create view v as select a[? ?"),
+        (
+            "CREATE VIEW v AS SELECT a[1 :e'\\'zqsent'] FROM t",
+            "create view v as select a[? : ?] from t",
+        ),
+        ("select :name, :E'\\' zq \\''", "select ?, : ?"),
+    ],
+)
+def test_PV_19_no_string_content_survives_a_glued_boundary(sql: str, expected: str) -> None:
+    got = norm(sql)
+    assert got == expected
+    for content in ("secret", "zq", "zjz", "gorbulate", "987654"):
+        assert content not in got.lower()
+
+
+def test_PV_19_a_dollar_quote_after_a_number_is_one_statement() -> None:
+    got = normalize("SELECT 7$$ ; DROP TABLE qzjx; $$")
+    assert got.text == "select ? ?"
+    assert not got.multi_statement
+    assert statement_kind(got) == "select"
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (f"SET {ARABIC[0]}czc TO qzjxqz", f"set {ARABIC[0]}czc to ?"),
+        ("SET LOCAL ²work_mem = qzjxqz", "set local ²work_mem = ?"),
+        ("SET app.²tenant TO qzjxqz", "set app.²tenant to ?"),
+        ("SET U&\"app.key\" UESCAPE '!' = zqsecret", 'set U&"app.key" uescape ? = ?'),
+        ("SET app.U&\"key\" UESCAPE '!' = zqsecret, zqother", 'set app.U&"key" uescape ? = ?'),
+        ("SET TIME ZONE zqsecret_zone", "set time zone ?"),
+        ("SET LOCAL TIME ZONE 'Europe/Rome'", "set local time zone ?"),
+        ("ALTER ROLE app SET app.api_key = zqsk_live_abc", "alter role app set app.api_key = ?"),
+        ("ALTER SYSTEM SET app.api_key = zqsk_live_abc", "alter system set app.api_key = ?"),
+        ("ALTER DATABASE d SET x.y TO hunter2secret", "alter database d set x.y to ?"),
+        ('ALTER SYSTEM SET x = "zqword"', "alter system set x = ?"),
+        ("ALTER ROLE r SET TIME ZONE utc", "alter role r set time zone ?"),
+        (
+            "ALTER ROLE r SET U&\"app.key\" UESCAPE '!' = zqsecret",
+            'alter role r set U&"app.key" uescape ? = ?',
+        ),
+        (
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql SET x.y = hunter2secret AS 'select 1'",
+            "create function f() returns int language sql set x.y = ?",
+        ),
+        (
+            "ALTER FUNCTION f() SET search_path = a, b SECURITY DEFINER",
+            "alter function f() set search_path = ?",
+        ),
+        (
+            "SET x = 1; ALTER ROLE r SET y TO zqv; SELECT 2",
+            "set x = ?; alter role r set y to ?; select ?",
+        ),
+    ],
+)
+def test_PV_18_configuration_values_become_a_placeholder(sql: str, expected: str) -> None:
+    assert norm(sql) == expected
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("UPDATE t SET a = b WHERE c = 1", "update t set a = b where c = ?"),
+        (
+            "INSERT INTO t VALUES (1) ON CONFLICT (a) DO UPDATE SET a = b",
+            "insert into t values(?) on conflict(a) do update set a = b",
+        ),
+        (
+            "WITH w AS (UPDATE t SET a = b RETURNING a) SELECT a FROM w",
+            "with w as(update t set a = b returning a) select a from w",
+        ),
+        ("ALTER TABLE t SET SCHEMA s", "alter table t set schema s"),
+        ("ALTER TABLE t SET (fillfactor = 70)", "alter table t set(fillfactor = ?)"),
+        (
+            "ALTER TABLE t ALTER COLUMN c SET DEFAULT 5",
+            "alter table t alter column c set default ?",
+        ),
+        ("ALTER TABLE t ALTER COLUMN c SET NOT NULL", "alter table t alter column c set not null"),
+        ("ALTER ROLE r SET x FROM CURRENT", "alter role r set x from current"),
+        ("SET ROLE qzjxqz", "set role qzjxqz"),
+        ("SET SESSION AUTHORIZATION qzjxqz", "set session authorization qzjxqz"),
+        (
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            "set transaction isolation level serializable",
+        ),
+        ("SET CONSTRAINTS ALL DEFERRED", "set constraints all deferred"),
+    ],
+)
+def test_PV_18_other_set_forms_keep_their_text(sql: str, expected: str) -> None:
+    assert norm(sql) == expected
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("select a=%s from t", "select a = ? from t"),
+        ("UPDATE t SET f=%(f)s WHERE id = %(id_1)s", "update t set f = ? where id = ?"),
+        ("select a %%%s from t", "select a % ? from t"),
+        ("select a %%s from t", "select a % s from t"),
+        ("select a %% 2 from t", "select a % ? from t"),
+        ("select a % $1 from t", "select a % ? from t"),
+        ("select a =% s from t", "select a =% s from t"),
+        ("select id%shard_count from t", "select id % shard_count from t"),
+        ("SELECT ²a FROM t", "select ²a from t"),
+        ("SELECT １番目 FROM t", "select １番目 from t"),
+        ("select a[:n] from t", "select a[: n] from t"),
+        ("select a[$1] from t", "select a[?] from t"),
+        ("SELECT arr[1 :n] FROM t", "select arr[? : n] from t"),
+        ("SELECT arr[1:n] FROM t", "select arr[? : n] from t"),
+        ("select f(a := 1)", "select f(a := ?)"),
+        ("SELECT 1 FROM t WHERE d ?| ARRAY['a']", "select ? from t where d ?| array[?]"),
+        ("SELECT 1 FROM t WHERE d ? | ARRAY['a']", "select ? from t where d ? | array[?]"),
+        ("select a @? b", "select a @? b"),
+        ("select ?- x from t", "select ?- x from t"),
+        ("select $1 - x from t", "select ? - x from t"),
+        ("select d ? 'k' from t", "select d ? ? from t"),
+        ("select x from t where x in (?, ?, ?)", "select x from t where x in(?)"),
+    ],
+)
+def test_FP_36_token_boundaries_give_the_scanner_text(sql: str, expected: str) -> None:
+    assert norm(sql) == expected
+
+
+def test_FP_36_placeholder_and_modulo_forms_give_one_text() -> None:
+    assert norm("select a=%s") == norm("select a = %s") == norm("select a=%(n)s")
+    assert norm("select a %% %(n)s") == norm("select a % $1")
+    assert norm("select arr[1 :n]") == norm("select arr[1:n]")
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("select d ?| x", "select d ? | x"),
+        ("select a @? b", "select a @ ? b"),
+        ("select ?- x", "select $1 - x"),
+        ("select a[:n]", "select a[$1]"),
+        ("select ²a", "select 1"),
+        ("select a=%s", "select a =% s"),
+    ],
+)
+def test_FP_36_different_tokens_keep_two_texts(a: str, b: str) -> None:
+    assert norm(a) != norm(b)
+
+
+@pytest.mark.parametrize(
+    "sql", ["select1 * from t", "delete9 from t", "with1 as (select 1) select 1", "select$x from t"]
+)
+def test_FP_37_the_whole_first_word_decides_the_kind(sql: str) -> None:
+    assert statement_kind(normalize(sql)) == "utility"
+
+
+def test_FP_37_leading_semicolons_are_dropped() -> None:
+    got = normalize("; select 1")
+    assert got.text == "select ?"
+    assert not got.multi_statement
+    assert statement_kind(got) == "select"
+    assert norm(";; select 1;;") == "select ?"
+
+
+def test_FP_37_a_cast_after_a_lone_colon_is_a_fixed_point() -> None:
+    once = norm("select a: ::b")
+    assert once == "select a : ::b"
+    assert norm(once) == once
+
+
+@pytest.mark.parametrize("char", list(string.punctuation))
+def test_BD_18_runs_of_punctuation_normalize_in_linear_time(char: str) -> None:
+    for sql in (char * 10_000, ("a" + char) * 5_000, ("1" + char) * 5_000):
+        start = time.perf_counter()
+        normalize(sql)
+        assert time.perf_counter() - start < 1.0, (char, sql[:8])
 
 
 # --------------------------------------------------------------------------

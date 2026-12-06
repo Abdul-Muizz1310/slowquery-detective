@@ -65,6 +65,9 @@ dev = [
     "asyncpg>=0.30",
     "hypothesis>=6.115",
     "mypy>=1.13",
+    # Test-only scanner oracle for PV-17 (GPL-3.0-or-later). Never imported by src/,
+    # never a runtime dependency or an extra.
+    "pglast>=8.9",
     "psycopg2-binary>=2.9.11",
     "pytest>=8.3",
     "pytest-asyncio>=1.5",
