@@ -629,6 +629,14 @@ _ITEM_KINDS: Final = (_WORD, _QID, _LIT)
 _ALTER_REST: Final = frozenset({"system", "role", "user", "database"})
 _ROUTINES: Final = frozenset({"function", "procedure", "routine"})
 _CREATE_ROUTINES: Final = frozenset({"function", "procedure"})
+# The words that may follow a routine's SET value (rule 10, fail closed).
+_ROUTINE_OPTIONS: Final = frozenset(
+    {
+        "as", "language", "transform", "window", "immutable", "stable", "volatile", "not",
+        "leakproof", "called", "returns", "strict", "external", "security", "parallel", "cost",
+        "rows", "support", "set", "reset", "restrict", "return", "begin",
+    }
+)  # fmt: skip
 
 
 def _name_end(toks: list[_Tok], j: int, end: int) -> int:
@@ -756,24 +764,35 @@ def _scrub_statement(toks: list[_Tok], i: int, end: int, out: list[_Tok]) -> Non
 def _scrub_routine(toks: list[_Tok], i: int, start: int, end: int, out: list[_Tok]) -> None:
     """Copy a routine statement, each ``SET`` clause value written as one ``?`` (rule 10).
 
-    The search for clauses stops at ``BEGIN ATOMIC`` and at ``RETURN``.
+    A clause counts only at parenthesis depth 0, and the search stops at
+    ``BEGIN ATOMIC`` at depth 0. After a value the next token must end the
+    statement or be a routine-option word; otherwise the value did not end
+    where it seemed to, and the rest of the statement becomes the value (fail
+    closed).
     """
     k = start
     copied = i
+    depth = 0
     while k < end:
         tok = toks[k]
-        if tok == (_WORD, "return") or (
-            tok == (_WORD, "begin") and k + 1 < end and toks[k + 1] == (_WORD, "atomic")
-        ):
-            break
-        if tok == _SET:
-            v, time_zone = _clause_value(toks, k, end)
-            if v >= 0:
-                value_end = _list_value_end(toks, v, end, time_zone)
-                out.extend(toks[copied:v])
-                out.append((_LIT, "?"))
-                copied = k = value_end
-                continue
+        if tok == (_PUNCT, "("):
+            depth += 1
+        elif tok == (_PUNCT, ")"):
+            depth = max(depth - 1, 0)
+        elif depth == 0:
+            if tok == (_WORD, "begin") and k + 1 < end and toks[k + 1] == (_WORD, "atomic"):
+                break
+            if tok == _SET:
+                v, time_zone = _clause_value(toks, k, end)
+                if v >= 0:
+                    value_end = _list_value_end(toks, v, end, time_zone)
+                    out.extend(toks[copied:v])
+                    out.append((_LIT, "?"))
+                    nxt = toks[value_end] if value_end < end else None
+                    if nxt is not None and not (nxt[0] == _WORD and nxt[1] in _ROUTINE_OPTIONS):
+                        return  # fail closed: the rest of the statement joins the value
+                    copied = k = value_end
+                    continue
         k += 1
     out.extend(toks[copied:end])
 
