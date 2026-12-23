@@ -3,8 +3,8 @@ version: 2
 # Alerts only (owner ruling, 2026-12-02): Dependabot raises security alerts and never opens PRs.
 # open-pull-requests-limit: 0 on every ecosystem stops version-update PRs, and Dependabot
 # security updates are disabled in the repository settings. Vulnerabilities surface as
-# Dependabot alerts; updates are applied by hand. The groups and ignores below are kept
-# as documented constraints in case PRs are ever turned back on.
+# Dependabot alerts; updates are applied by hand. The settings taken out are noted below in
+# case PRs are ever turned back on.
 #
 # Finding (2026-12-22, cause confirmed 2026-12-24): PRs kept opening at limit 0, because GitHub
 # rejects `versioning-strategy: widen` for uv, ignores the whole file and keeps running the last
@@ -13,10 +13,12 @@ version: 2
 # Taken out below, since they do nothing at limit 0. To restore with PRs:
 #   uv versioning-strategy: this is a published library, and a raised floor in pyproject.toml
 #     narrows what downstream users can resolve. The intent was `widen` (move only the lock, or an
-#     upper bound that excludes the new release, e.g. uv_build). GitHub accepts lockfile-only,
-#     auto, increase and increase-if-necessary for uv.
+#     upper bound that excludes the new release, e.g. uv_build). `auto` picks the same for
+#     libraries today; it was set explicitly so a change in that heuristic could not start raising
+#     floors. GitHub accepts lockfile-only, auto, increase and increase-if-necessary for uv.
 #   uv groups: minor-and-patch, patterns ["*"], update-types [minor, patch]. One PR for the
-#     patch/minor churn keeps the review queue readable; majors arrive one by one.
+#     patch/minor churn keeps the review queue readable; majors arrive one by one, because they
+#     need a real look.
 updates:
   # Pin-bump the actions used by ci.yml / publish.yml.
   # astral-sh/setup-uv stopped publishing major tags at v8 (immutable releases
