@@ -201,6 +201,7 @@ def _engine_for_url(url: str) -> AsyncEngine:
         pool_timeout=_POOL_TIMEOUT_S,
         pool_pre_ping=True,
         pool_recycle=_POOL_RECYCLE_S,
+        hide_parameters=True,  # a host that logs SQLAlchemy's statements must not log ours (H4)
         connect_args=connect_args_for(url),
     )
 
@@ -221,7 +222,7 @@ def _engine_like(host: AsyncEngine) -> AsyncEngine:
         recycle=_POOL_RECYCLE_S,
         pre_ping=True,
     )
-    return create_async_engine(host.url, pool=pool)
+    return create_async_engine(host.url, pool=pool, hide_parameters=True)
 
 
 def _private_engine(host: AsyncEngine, url: str | None) -> AsyncEngine:
@@ -315,6 +316,7 @@ class ExplainWorker:
         self._dropped_jobs = 0
         self._processed_jobs = 0
         self._outcomes: dict[ExplainOutcome, int] = dict.fromkeys(OUTCOMES, 0)
+        self._settled = False  # the running job has its outcome
         self._logged_failures: set[ExplainOutcome] = set()
         self._summary_at = now()
         self._summarized_jobs = 0
@@ -456,7 +458,7 @@ class ExplainWorker:
     async def _drain(self) -> None:
         while True:
             try:
-                job = await asyncio.wait_for(self._queue.get(), timeout=SUMMARY_INTERVAL_S)
+                job = await asyncio.wait_for(self._queue.get(), timeout=self._until_summary())
             except TimeoutError:
                 self._summarize_if_due()
                 continue
@@ -464,17 +466,26 @@ class ExplainWorker:
 
     async def _run(self, job: ExplainJob) -> None:
         self._queued.discard(job.fingerprint.id)
+        self._settled = False
         try:
             await self._process_one(job)
-        except asyncio.CancelledError:
+        except asyncio.CancelledError:  # stop() during the job: it still has one outcome
+            if not self._settled:
+                self._settle("other")
             raise
         except Exception:
             _LOG.error("slowquery.worker.process_error", exc_info=True)
-        self._processed_jobs += 1
+        finally:
+            self._processed_jobs += 1
         self._summarize_if_due()
 
+    def _settle(self, outcome: ExplainOutcome) -> None:
+        """Count the outcome of the job that is running."""
+        self._outcomes[outcome] += 1
+        self._settled = True
+
     def _count_failure(self, failure: _JobError) -> None:
-        self._outcomes[failure.outcome] += 1
+        self._settle(failure.outcome)
         if failure.outcome in self._logged_failures:
             return
         self._logged_failures.add(failure.outcome)
@@ -486,6 +497,12 @@ class ExplainWorker:
                 "sqlstate": failure.sqlstate,
             },
         )
+
+    def _until_summary(self) -> float:
+        """Seconds to wait for a job before the next summary is due."""
+        if self._processed_jobs == self._summarized_jobs:
+            return SUMMARY_INTERVAL_S  # nothing to report yet
+        return max(0.0, self._summary_at + SUMMARY_INTERVAL_S - self._now())
 
     def _summarize_if_due(self) -> None:
         if self._now() - self._summary_at >= SUMMARY_INTERVAL_S:
@@ -513,7 +530,7 @@ class ExplainWorker:
             return
         # Defense in depth: the runtime submits only explainable statements.
         if not is_explainable(fp) or not is_read_only_sql(fp.canonical_sql):
-            self.refuse()
+            self._settle("refused_not_explainable")
             self._cool_down(fp.id)
             return
         try:
@@ -522,7 +539,7 @@ class ExplainWorker:
             self._count_failure(failure)
             self._cool_down(fp.id)
             return
-        self._outcomes["ok"] += 1
+        self._settle("ok")
 
         if not suggestions and self._explainer is not None:
             try:
