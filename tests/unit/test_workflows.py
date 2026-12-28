@@ -172,7 +172,10 @@ def test_PK_04_RB_08_lowest_job_resolves_lowest_direct() -> None:
 
 def test_PK_07_RB_09_highest_job_takes_pre_releases() -> None:
     steps = load("nightly.yml")["jobs"]["highest"]["steps"]
-    assert "uv lock --upgrade --prerelease allow" in [step.get("run") for step in steps]
+    runs = [step["run"] for step in steps if "run" in step]
+    lock = runs.index("uv lock --upgrade --prerelease allow")
+    # Without --frozen, uv resolves once more, without pre-releases, and the lock says so.
+    assert runs[lock + 1] == "uv sync --frozen --all-extras"
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
