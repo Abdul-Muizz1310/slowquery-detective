@@ -36,13 +36,12 @@ from slowquery_detective.core.verdict import (
     one_index_per_table,
     selectivity_guard,
 )
+from slowquery_detective.settings import SlowquerySettings, load_settings
 
 _LOG = logging.getLogger("slowquery_detective.verify")
 
 EXPLAIN_PREFIX: Final = "EXPLAIN (FORMAT JSON, VERBOSE) "
 EXTENSION_CHECK_S: Final = 600.0
-DEFAULT_STATEMENT_TIMEOUT_MS: Final = 2_000
-DEFAULT_LOCK_TIMEOUT_MS: Final = 500
 _PARTIAL_INDEX_NOTE: Final = (
     " The column has few distinct values; for a rare one, a partial index may suit it."
 )
@@ -249,11 +248,12 @@ class Verifier:
                 suggestion.index, query, catalog, fraction=self.settings.low_cardinality_fraction
             )
         verdict = decide(suggestion, probe, guard=guard, settings=self.settings)
+        # A finding that is checked again has the note of its last check.
+        rationale = suggestion.rationale.removesuffix(_PARTIAL_INDEX_NOTE)
         if verdict.reason == "low_selectivity":
-            rationale = suggestion.rationale[: 1_000 - len(_PARTIAL_INDEX_NOTE)]
-            suggestion = suggestion.model_copy(
-                update={"rationale": rationale + _PARTIAL_INDEX_NOTE}
-            )
+            rationale = rationale[: 1_000 - len(_PARTIAL_INDEX_NOTE)] + _PARTIAL_INDEX_NOTE
+        if rationale != suggestion.rationale:
+            suggestion = suggestion.model_copy(update={"rationale": rationale})
         return Finding(suggestion, verdict)
 
 
@@ -266,8 +266,8 @@ async def verify_in_new_transaction(
     suggestions: Sequence[Suggestion],
     query: ParsedQuery | None,
     catalog: CatalogFacts,
-    statement_timeout_ms: int = DEFAULT_STATEMENT_TIMEOUT_MS,
-    lock_timeout_ms: int = DEFAULT_LOCK_TIMEOUT_MS,
+    statement_timeout_ms: int,
+    lock_timeout_ms: int,
 ) -> tuple[Finding, ...]:
     """Verify ``suggestions`` against a baseline EXPLAIN of their own, in one transaction."""
     async with read_only(
@@ -290,7 +290,7 @@ async def verify_suggestions(
     catalog: CatalogFacts,
     origin: SuggestionOrigin,
     confirmed_at: datetime,
-    settings: VerifySettings | None = None,
+    settings: SlowquerySettings | None = None,
 ) -> tuple[SuggestionV1, ...]:
     """Check rule findings in process, as the EXPLAIN worker does (spec 08, section 10.6).
 
@@ -315,7 +315,8 @@ async def verify_suggestions(
     if confirmed_at.tzinfo is None:
         raise ValueError("confirmed_at must have a time zone")
     fp = fingerprint(sql)
-    verifier = Verifier(settings or VerifySettings())
+    chosen = load_settings() if settings is None else settings
+    verifier = Verifier(chosen.verify_settings())
     if any(s.index is not None for s in suggestions):
         if not is_explainable(fp):
             raise ValueError("an index suggestion needs a statement that EXPLAIN can read")
@@ -328,6 +329,8 @@ async def verify_suggestions(
                 suggestions=suggestions,
                 query=fp.query,
                 catalog=catalog,
+                statement_timeout_ms=chosen.explain_statement_timeout_ms,
+                lock_timeout_ms=chosen.explain_lock_timeout_ms,
             )
     else:
         findings = tuple(

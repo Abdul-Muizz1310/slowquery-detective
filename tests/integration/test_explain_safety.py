@@ -20,8 +20,8 @@ from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.core.fingerprint import fingerprint
 from slowquery_detective.explain import ExplainJob, ExplainOptions, ExplainWorker
 from slowquery_detective.hooks import attach, detach
-from slowquery_detective.llm_explainer import LlmConfig
-from slowquery_detective.llm_explainer import explain as llm_explain
+from slowquery_detective.llm import ModelFallback
+from slowquery_detective.llm_config import LlmConfig
 from slowquery_detective.store import InMemoryStoreWriter
 
 pytestmark = pytest.mark.integration
@@ -327,13 +327,10 @@ def library_log() -> Any:
 async def test_PV_12_a_secret_parameter_reaches_no_store_log_or_model(
     host: AsyncEngine, library_log: Capture
 ) -> None:
-    config = LlmConfig(enabled=True, api_key=SecretStr("key"))
+    model = ModelFallback(LlmConfig(api_key=SecretStr("key"), models=("a/one", "b/two")))
     store = PlanStore()
 
-    async def explainer(canonical: str, plan: Any, *, fingerprint_id: str) -> Any:
-        return await llm_explain(canonical, plan, config=config, fingerprint_id=fingerprint_id)
-
-    worker = ExplainWorker(host, store, [], explainer, service="svc")
+    worker = ExplainWorker(host, store, [], model, service="svc")
     sql = "SELECT id, email || $2::text FROM lab.customers WHERE email = $1 AND country <> $3"
     with respx.mock(assert_all_called=False) as mocked:
         route = mocked.route(host="openrouter.ai").respond(500)

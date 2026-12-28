@@ -1,0 +1,40 @@
+{
+  "built_at": "2026-12-06T14:03:09Z",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "files": [
+    {
+      "bytes": 228,
+      "content": "---\ntitle: \"Changelog\"\ndescription: \"Every feathers-cli release, newest first, with its breaking changes.\"\nsection: changelog\norder: 0\n---\n\n## 0.3.0rc1 - 2026-12-06\n\n### Breaking\n\n- Generated manifests sort paths by code point.\n",
+      "path": "changelog.md",
+      "sha256": "1aacbfe21de3dc37e4f70a85e6fe02ff4c3e06d170528490a4232f8580b0b623"
+    },
+    {
+      "bytes": 376,
+      "content": "---\ntitle: \"Fenced regions\"\ndescription: \"How feathers keeps hand-written code inside keyed fences when it regenerates a service from a changed schema.\"\nsection: concepts\norder: 0\n---\n\n## What a fence keeps\n\nfeathers rewrites every generated line and keeps each fenced block byte for byte. The [changelog][log] records each change to the fence format.\n\n[log]: ../changelog.md\n",
+      "path": "concepts/fenced-regions.md",
+      "sha256": "78638f71d156b0c02c9f0715bdbab7f0bc31f29c4380a1ef2ec9a042d9e7eea6"
+    },
+    {
+      "bytes": 540,
+      "content": "---\ntitle: \"Keep a service in sync\"\ndescription: \"Run feathers in CI to catch drift, read a diff before you write, and decide what happens to stale files.\"\nsection: guides\norder: 0\n---\n\n## Run check in CI\n\nParse the schema first.\n\n```python illustrative\nfrom pathlib import Path\n\nfrom feathers import api\n\nschema = api.parse(Path(\"schema.yaml\").read_text())\n```\n\n## Read the diff\n\nThe [fenced regions](../concepts/fenced-regions.md#what-a-fence-keeps) page explains fences.\n\n### Stale files\n\nA stale file stays on disk until you remove it.\n",
+      "path": "guides/keep-in-sync.md",
+      "sha256": "15cb6d17803057d671ec53507d48b53e07c6f3a81aaed6cded2abab60d782d52"
+    },
+    {
+      "bytes": 297,
+      "content": "---\ntitle: \"CLI reference\"\ndescription: \"Every feathers command and option, generated from the tool's own help text at the tagged release.\"\nsection: reference\norder: 0\n---\n\n## feathers new\n\nGenerates a service from one schema file. The schema format is [service.schema.json](service.schema.json).\n",
+      "path": "reference/cli.md",
+      "sha256": "a1db9945523131ff76a193f612b640789693f44c9d112390e8c6cdda6af0e64f"
+    },
+    {
+      "bytes": 51,
+      "content": "{\n  \"title\": \"ServiceSchema\",\n  \"type\": \"object\"\n}\n",
+      "path": "reference/service.schema.json",
+      "sha256": "fc0d246e33a2e18321568dd485878ba257c799d6cc2c6e98455e6c3e2874cca0"
+    }
+  ],
+  "package": "feathers-cli",
+  "schema": "muizz.docs/1",
+  "tag": "v0.3.0rc1",
+  "version": "0.3.0rc1"
+}

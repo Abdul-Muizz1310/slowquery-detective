@@ -1,7 +1,7 @@
-"""Response models for the read routes — spec 07 cases 24-25 (interface I-2).
+"""The response models: v1 (spec 08, section 15.2) and the exact 0.2 shapes.
 
-``QueryRow`` carries exactly the fields interface I-2 pins; ``extra="forbid"``
-keeps it that way. ``fingerprint`` is the canonical (literal-free) SQL.
+``extra="forbid"`` keeps each model at the fields its spec lists. ``fingerprint``
+is the canonical, literal-free SQL.
 """
 
 from __future__ import annotations
@@ -11,14 +11,18 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, JsonValue
+from pydantic.json_schema import models_json_schema
 
-from slowquery_detective.core.rules.base import SuggestionKind, SuggestionSource
+from slowquery_detective.core.catalog import CatalogFacts
+from slowquery_detective.core.fingerprint import FINGERPRINT_SCHEME, Fingerprint
+from slowquery_detective.core.rules.base import Suggestion, SuggestionKind, SuggestionSource
 from slowquery_detective.core.verdict import Finding, VerificationReason, VerificationStatus
 
 SuggestionOrigin = Literal["plan", "traffic"]
 QueryKind = Literal["select", "insert", "update", "delete", "merge", "utility", "unknown"]
 
-_FROZEN = ConfigDict(extra="forbid", frozen=True)
+# A default is always written, so the schema calls the field required.
+_FROZEN = ConfigDict(extra="forbid", frozen=True, json_schema_serialization_defaults_required=True)
 
 
 class SuggestionOut(BaseModel):
@@ -163,6 +167,120 @@ class RequestTotalsV1(BaseModel):
     total_ms: float
 
 
+class QueryListV1(BaseModel):
+    model_config = _FROZEN
+
+    api_version: Literal["1"] = "1"
+    service: str
+    items: tuple[QueryRowV1, ...]
+    next_cursor: str | None  # None on the last page
+
+
+class QueryDetailV1(BaseModel):
+    model_config = _FROZEN
+
+    api_version: Literal["1"] = "1"
+    service: str
+    query: QueryRowV1
+    plan: PlanV1 | None
+    recent_samples: tuple[SampleV1, ...]  # at most 20, newest first
+
+
+class RequestViewV1(BaseModel):
+    model_config = _FROZEN
+
+    api_version: Literal["1"] = "1"
+    service: str
+    request_id: str
+    statements: tuple[RequestStatementV1, ...]  # by first_seen, then id; at most 500
+    totals: RequestTotalsV1  # of the whole request, also when the list is cut
+    truncated: bool
+
+
+StoreKind = Literal["memory", "postgres", "custom"]
+StoreState = Literal["starting", "ready", "unavailable", "backoff", "schema_too_new", "disabled"]
+TrustSource = Literal["hook", "manual", "all"]
+
+
+class StoreStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    kind: StoreKind
+    state: StoreState
+    schema_version: int | None
+    retention_s: int
+    last_flush_at: AwareDatetime | None  # the last write that reached the store
+    last_sweep_at: AwareDatetime | None
+
+
+class ExplainStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    state: Literal["enabled", "disabled_setting", "disabled_not_postgres", "disabled"]
+    hypopg: Literal["available", "missing", "unknown", "disabled"]
+    hypopg_version: str | None
+    queue_depth: int
+    processed: int
+    dropped: int
+    outcomes: dict[str, int]
+
+
+class RecorderStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    dropped_observations: int
+    pending_fingerprints: int
+
+
+class RequestIdsStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    trust: TrustSource
+    untrusted_statements: int
+    dropped_request_ids: int
+
+
+class RulesStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    names: tuple[str, ...]
+    failures: int
+
+
+class LlmStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    state: Literal["disabled", "enabled"]
+    calls_this_hour: int
+    calls_per_hour: int | None
+
+
+class ThresholdsV1(BaseModel):
+    model_config = _FROZEN
+
+    threshold_ms: int
+    n_plus_one_min_calls: int
+
+
+class StatusV1(BaseModel):
+    """The library's health. Counters run from process start."""
+
+    model_config = _FROZEN
+
+    api_version: Literal["1"] = "1"
+    library_version: str
+    fingerprint_scheme: int
+    service: str
+    enabled: bool
+    store: StoreStatusV1
+    explain: ExplainStatusV1
+    recorder: RecorderStatusV1
+    request_ids: RequestIdsStatusV1
+    rules: RulesStatusV1
+    llm: LlmStatusV1
+    thresholds: ThresholdsV1
+
+
 def suggestion_v1(
     finding: Finding,
     *,
@@ -250,4 +368,42 @@ def legacy_detail(row: QueryRowV1, plan: PlanV1 | None, samples: Sequence[Sample
             SampleOut(duration_ms=s.duration_ms, request_id=s.request_id, sampled_at=s.sampled_at)
             for s in samples
         ],
+    )
+
+
+class FingerprintV1(BaseModel):
+    """A fingerprint as the evidence bundle records it."""
+
+    model_config = _FROZEN
+
+    id: str
+    scheme: int
+    canonical_sql: str
+
+
+def fingerprint_v1(fp: Fingerprint) -> FingerprintV1:
+    return FingerprintV1(id=fp.id, scheme=FINGERPRINT_SCHEME, canonical_sql=fp.canonical_sql)
+
+
+def _schema_of(title: str, *models: type[BaseModel]) -> dict[str, JsonValue]:
+    _, schema = models_json_schema([(model, "serialization") for model in models], title=title)
+    return schema
+
+
+def json_schema() -> dict[str, JsonValue]:
+    """The JSON Schema of the v1 bodies, as ``docs/site/reference/http-v1.schema.json`` holds it."""
+    return _schema_of(
+        "slowquery-detective HTTP v1", QueryListV1, QueryDetailV1, RequestViewV1, StatusV1
+    )
+
+
+def core_json_schema() -> dict[str, JsonValue]:
+    """The JSON Schema of the bundle's objects: ``docs/site/reference/core.schema.json``."""
+    return _schema_of(
+        "slowquery-detective core v1",
+        FingerprintV1,
+        CatalogFacts,
+        Suggestion,
+        SuggestionV1,
+        VerdictV1,
     )

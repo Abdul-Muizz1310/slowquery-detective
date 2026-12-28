@@ -28,7 +28,9 @@ RULE_NAME_PATTERN: Final = r"^[a-z][a-z0-9_]{0,47}$"
 class Suggestion(BaseModel):
     """One piece of advice from a rule or the LLM. An index suggestion holds a candidate, never SQL."""
 
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", strict=True, frozen=True, json_schema_serialization_defaults_required=True
+    )
 
     kind: SuggestionKind
     rule_name: Annotated[str, Field(pattern=RULE_NAME_PATTERN)]  # "llm_fallback" for the LLM
@@ -174,7 +176,7 @@ def _is_prefix(short: tuple[IndexKey, ...], long: tuple[IndexKey, ...]) -> bool:
     return len(short) < len(long) and long[: len(short)] == short
 
 
-def _merge(suggestions: list[Suggestion], catalog: CatalogFacts) -> list[Suggestion]:
+def merge_suggestions(suggestions: Sequence[Suggestion], catalog: CatalogFacts) -> list[Suggestion]:
     """Drop index candidates that repeat, start, or are covered by another index."""
     best: dict[IndexCandidate, Suggestion] = {}
     for suggestion in suggestions:
@@ -217,5 +219,5 @@ def apply_rules(ctx: RuleContext, rules: Sequence[Rule]) -> RuleResult:
             continue
         if suggestion is not None:
             found.append(suggestion)
-    kept = sorted(_merge(found, ctx.catalog), key=lambda s: (-s.confidence, s.rule_name))
+    kept = sorted(merge_suggestions(found, ctx.catalog), key=lambda s: (-s.confidence, s.rule_name))
     return RuleResult(suggestions=tuple(kept), failures=tuple(failures))

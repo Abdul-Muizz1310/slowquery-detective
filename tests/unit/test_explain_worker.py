@@ -31,7 +31,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import slowquery_detective.explain as explain_module
 from slowquery_detective import install
-from slowquery_detective.core.fingerprint import fingerprint
+from slowquery_detective.core.catalog import CatalogFacts
+from slowquery_detective.core.fingerprint import Fingerprint, fingerprint
 from slowquery_detective.core.rules.base import RuleContext, Suggestion
 from slowquery_detective.explain import OUTCOMES, ExplainJob, ExplainOptions, ExplainWorker
 from slowquery_detective.pg_store import connect_args_for
@@ -201,16 +202,19 @@ class RulesSpy:
         return self.result[0] if self.result else None
 
 
-class ExplainerSpy:
+class ModelSpy:
+    calls_this_hour = 0
+    calls_per_hour = 10
+
     def __init__(self, result: Suggestion | None = None, error: bool = False) -> None:
         self.result = result
         self.error = error
         self.calls: list[tuple[str, dict[str, Any], str]] = []
 
-    async def __call__(
-        self, canonical_sql: str, plan_json: dict[str, Any], *, fingerprint_id: str
+    async def suggest(
+        self, fp: Fingerprint, plan: dict[str, Any], catalog: CatalogFacts
     ) -> Suggestion | None:
-        self.calls.append((canonical_sql, plan_json, fingerprint_id))
+        self.calls.append((fp.canonical_sql, plan, fp.id))
         if self.error:
             raise RuntimeError("llm crashed")
         return self.result
@@ -239,7 +243,7 @@ def worker(
     engine: FakeEngine | None = None,
     store: InMemoryStoreWriter | None = None,
     rules: RulesSpy | None = None,
-    explainer: ExplainerSpy | None = None,
+    model: ModelSpy | None = None,
     *,
     now: Callable[[], float] = time.monotonic,
     host: AsyncEngine = HOST,
@@ -250,7 +254,7 @@ def worker(
         host,
         store or SpyStore(),
         [rules or RulesSpy()],
-        explainer,
+        model,
         service="svc",
         options=ExplainOptions(**options),
         engine_factory=lambda _host, _url: cast(AsyncEngine, fake),
@@ -325,23 +329,23 @@ async def test_07_33_rules_see_the_unscrubbed_plan_and_the_fingerprint() -> None
 
 async def test_04_07_30_llm_gets_the_scrubbed_plan_when_rules_are_empty() -> None:
     llm_suggestion = suggestion().model_copy(update={"source": "llm", "rule_name": "llm_fallback"})
-    explainer = ExplainerSpy(result=llm_suggestion)
+    model = ModelSpy(result=llm_suggestion)
     store = SpyStore()
-    w = worker(store=store, rules=RulesSpy([]), explainer=explainer)
+    w = worker(store=store, rules=RulesSpy([]), model=model)
     w.submit(job())
     await w.process_pending()
-    ((sql, plan, fid),) = explainer.calls
+    ((sql, plan, fid),) = model.calls
     assert SECRET not in json.dumps(plan)
     assert (sql, fid) == (CANONICAL, FID)
     assert store.suggestion_calls == [(FID, [llm_suggestion])]
 
 
 async def test_05_rules_hit_skips_llm() -> None:
-    explainer = ExplainerSpy(result=suggestion())
-    w = worker(explainer=explainer)
+    model = ModelSpy(result=suggestion())
+    w = worker(model=model)
     w.submit(job())
     await w.process_pending()
-    assert explainer.calls == []
+    assert model.calls == []
 
 
 async def test_06_no_explainer_and_no_rules_still_stores_the_plan() -> None:
@@ -528,18 +532,18 @@ async def test_17_store_errors_are_logged_not_fatal(caplog: pytest.LogCaptureFix
 
 
 async def test_18_rules_crash_is_treated_as_no_suggestion() -> None:
-    explainer = ExplainerSpy(result=None)
+    model = ModelSpy(result=None)
     store = SpyStore()
-    w = worker(store=store, rules=RulesSpy(error=True), explainer=explainer)
+    w = worker(store=store, rules=RulesSpy(error=True), model=model)
     w.submit(job())
     await w.process_pending()
-    assert len(explainer.calls) == 1
+    assert len(model.calls) == 1
     assert len(store.plans) == 1
 
 
 async def test_19_explainer_crash_keeps_the_plan() -> None:
     store = SpyStore()
-    w = worker(store=store, rules=RulesSpy([]), explainer=ExplainerSpy(error=True))
+    w = worker(store=store, rules=RulesSpy([]), model=ModelSpy(error=True))
     w.submit(job())
     await w.process_pending()
     assert len(store.plans) == 1
@@ -619,7 +623,7 @@ async def test_07_10_worker_task_runs_in_an_empty_context() -> None:
 
 async def test_29_no_parameter_value_in_logs_or_store(caplog: pytest.LogCaptureFixture) -> None:
     store = SpyStore()
-    w = worker(store=store, rules=RulesSpy([]), explainer=ExplainerSpy(result=None))
+    w = worker(store=store, rules=RulesSpy([]), model=ModelSpy(result=None))
     with caplog.at_level(logging.DEBUG):
         w.submit(job(parameters=(SECRET,)))
         await w.process_pending()
@@ -651,13 +655,13 @@ async def test_BD_07_the_cooldown_map_holds_10000_and_drops_the_soonest_to_expir
     clock = [0.0]
     w = worker(now=lambda: clock[0], cooldown_s=60.0)
     ids = [f"{i:016x}" for i in range(10_001)]
-    w._cool_down(ids[0])
+    w._cooldowns.start(ids[0])
     clock[0] = 1.0
     for fid in ids[1:10_000]:
-        w._cool_down(fid)
+        w._cooldowns.start(fid)
     clock[0] = 2.0
-    w._cool_down(ids[0])  # cools down again, so ids[1] now expires first
-    w._cool_down(ids[10_000])
+    w._cooldowns.start(ids[0])  # cools down again, so ids[1] now expires first
+    w._cooldowns.start(ids[10_000])
     assert w.cooling_down == 10_000
     assert w.accepts(ids[1])
     assert not w.accepts(ids[0])
@@ -669,9 +673,9 @@ async def test_BD_07_expired_entries_leave_the_map() -> None:
     clock = [0.0]
     w = worker(now=lambda: clock[0], cooldown_s=10.0)
     for i in range(3):
-        w._cool_down(f"{i:016x}")
+        w._cooldowns.start(f"{i:016x}")
     clock[0] = 100.0
-    w._cool_down("f" * 16)
+    w._cooldowns.start("f" * 16)
     assert w.cooling_down == 1
 
 
@@ -796,13 +800,13 @@ async def test_EX_06_stop_logs_a_summary_only_after_work(caplog: pytest.LogCaptu
 async def test_EX_06_a_job_that_stop_cancels_still_counts(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    class Stuck(ExplainerSpy):
-        async def __call__(self, *_: Any, **__: Any) -> Suggestion | None:
+    class Stuck(ModelSpy):
+        async def suggest(self, *_: Any) -> Suggestion | None:
             await asyncio.sleep(60)
             return None
 
     in_explain = worker(FakeEngine(delay=60.0))
-    after_explain = worker(rules=RulesSpy([]), explainer=Stuck())
+    after_explain = worker(rules=RulesSpy([]), model=Stuck())
     with caplog.at_level(logging.INFO, logger="slowquery_detective.explain"):
         for w in (in_explain, after_explain):
             await w.start()
@@ -993,7 +997,7 @@ async def test_EX_07_another_dialect_runs_with_explain_off(
     engine = create_async_engine("sqlite+aiosqlite://")
     app = FastAPI()
     install(app, engine, service="lite", threshold_ms=1)
-    runtime = app.state.slowquery_runtime
+    runtime = app.state.slowquery._runtime
     with caplog.at_level(logging.DEBUG, logger="slowquery_detective"):
         async with app.router.lifespan_context(app), engine.connect() as conn:
             await conn.exec_driver_sql(
@@ -1022,8 +1026,8 @@ async def test_PV_16_a_password_reaches_no_record_and_no_repr(
         w.submit(job())
         await w.process_pending()
         async with app.router.lifespan_context(app):
-            app.state.slowquery_runtime.recorder.observe(FID, "select ?", 1.0, None, "select")
-            await app.state.slowquery_runtime.flush()
+            app.state.slowquery._runtime.recorder.observe(FID, "select ?", 1.0, None, "select")
+            await app.state.slowquery._runtime.flush()
         await w.stop()
     assert counted(w) == {"connect_failed": 1}
     formatted = "".join(logging.Formatter().format(r) + str(vars(r)) for r in caplog.records)

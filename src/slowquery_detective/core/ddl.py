@@ -42,7 +42,9 @@ Name = Annotated[str, AfterValidator(_check_name)]
 class IndexKey(BaseModel):
     """One index key: a column, or ``function(column)``."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", json_schema_serialization_defaults_required=True
+    )
 
     column: Name
     function: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]{0,62}$")] | None = None
@@ -52,7 +54,9 @@ class IndexKey(BaseModel):
 class IndexCandidate(BaseModel):
     """A btree index a rule proposes: one to three distinct keys on one table."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", json_schema_serialization_defaults_required=True
+    )
 
     schema_name: Name
     table: Name
@@ -147,8 +151,11 @@ def read_create_index(sql: str, *, default_schema: str) -> IndexCandidate:
         node = item.this if isinstance(item, exp.Ordered) else item
         while isinstance(node, exp.Paren):
             node = node.this
-        with quiet_parse():
-            read = column_of(node)
+        try:
+            with quiet_parse():
+                read = column_of(node)
+        except RecursionError:  # casts in casts in casts
+            read = None
         if read is None:
             raise DdlCheckError("an index key is neither a column nor a function of one")
         keys.append((read[0].name, read[1], bool(item.args.get("desc"))))

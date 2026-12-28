@@ -104,7 +104,7 @@ def attach(
     sync_engine = _sync_engine(engine)
 
     if getattr(sync_engine, _ATTACHED_ATTR, False):
-        _LOG.warning("slowquery.hooks.already_attached engine=%r", id(sync_engine))
+        _LOG.warning("slowquery_detective.hooks.already_attached engine=%r", id(sync_engine))
         return
 
     rng = random.Random(id(sync_engine))
@@ -118,9 +118,9 @@ def attach(
         try:
             setattr(context, _START_ATTR, time.perf_counter())
         except AttributeError:
-            _LOG.debug("slowquery.hooks.context_not_writable")
+            _LOG.debug("slowquery_detective.hooks.context_not_writable")
         except Exception:
-            log.error("slowquery.hooks.before_failed", exc_info=True)
+            log.error("slowquery_detective.hooks.before_failed", exc_info=True)
 
     def _record(statement: str, parameters: Any, executemany: bool, start: float) -> None:
         if _is_explain(statement):
@@ -135,12 +135,14 @@ def attach(
             fp = _fingerprint(statement)
         except Exception as exc:
             # The class only: a parser message can quote the statement.
-            log.error("slowquery.hooks.fingerprint_failed", extra={"error": type(exc).__name__})
+            log.error(
+                "slowquery_detective.hooks.fingerprint_failed", extra={"error": type(exc).__name__}
+            )
             return
         try:
             buffer.record(fp.id, duration_ms)
         except Exception:
-            log.error("slowquery.hooks.record_failed", exc_info=True)
+            log.error("slowquery_detective.hooks.record_failed", exc_info=True)
             return
         if on_record is None:
             return
@@ -157,7 +159,7 @@ def attach(
                 )
             )
         except Exception:
-            log.error("slowquery.hooks.on_record_failed", exc_info=True)
+            log.error("slowquery_detective.hooks.on_record_failed", exc_info=True)
 
     def _after(
         conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
@@ -167,7 +169,7 @@ def attach(
             if start is not None:
                 _record(statement, parameters, executemany, start)
         except Exception:
-            log.error("slowquery.hooks.after_failed", exc_info=True)
+            log.error("slowquery_detective.hooks.after_failed", exc_info=True)
 
     def _on_error(exception_context: Any) -> None:
         """Record a statement that raised; the error still reaches the caller.
@@ -188,7 +190,7 @@ def attach(
                 start,
             )
         except Exception:
-            log.error("slowquery.hooks.on_error_failed", exc_info=True)
+            log.error("slowquery_detective.hooks.on_error_failed", exc_info=True)
 
     event.listen(sync_engine, "before_cursor_execute", _before)
     event.listen(sync_engine, "after_cursor_execute", _after)
@@ -221,19 +223,18 @@ def detach(engine: Any) -> None:
         try:
             event.remove(sync_engine, "before_cursor_execute", before)
         except Exception:
-            _LOG.debug("slowquery.hooks.remove_before_failed", exc_info=True)
+            _LOG.debug("slowquery_detective.hooks.remove_before_failed", exc_info=True)
         try:
             event.remove(sync_engine, "after_cursor_execute", after)
         except Exception:
-            _LOG.debug("slowquery.hooks.remove_after_failed", exc_info=True)
+            _LOG.debug("slowquery_detective.hooks.remove_after_failed", exc_info=True)
         try:
             event.remove(sync_engine, "handle_error", on_error)
         except Exception:
-            _LOG.debug("slowquery.hooks.remove_error_failed", exc_info=True)
+            _LOG.debug("slowquery_detective.hooks.remove_error_failed", exc_info=True)
 
-    with _SuppressSetattrErrors():
-        sync_engine._slowquery_listeners = None
-        sync_engine._slowquery_attached = False
+    sync_engine._slowquery_listeners = None
+    sync_engine._slowquery_attached = False
 
 
 # --------------------------------------------------------------------------
@@ -250,13 +251,3 @@ def _sync_engine(engine: Any) -> Any:
     accept arbitrary duck-typed engines in the test suite.
     """
     return getattr(engine, "sync_engine", engine)
-
-
-class _SuppressSetattrErrors:
-    """Swallow ``AttributeError`` so detach works on plain objects."""
-
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
-        return exc_type is AttributeError

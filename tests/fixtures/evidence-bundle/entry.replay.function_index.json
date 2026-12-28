@@ -1,0 +1,7 @@
+{
+  "case": "function_index",
+  "function": "slowquery_detective.core.replay_json",
+  "input": "{\"catalog_facts\":{\"functions\":[],\"relations\":[{\"columns\":[{\"n_distinct\":\"-1.0\",\"name\":\"email\",\"type\":\"text\"},{\"n_distinct\":\"5.0\",\"name\":\"country\",\"type\":\"text\"}],\"indexes\":[{\"keys\":[\"id\"],\"method\":\"btree\",\"name\":\"customers_pkey\",\"partial\":false,\"unique\":true,\"valid\":true}],\"name\":\"customers\",\"relpages\":417,\"reltuples\":\"50000.0\",\"schema_name\":\"lab\"}]},\"plan\":{\"Plan\":{\"Alias\":\"customers\",\"Filter\":\"(x = $1)\",\"Node Type\":\"Seq Scan\",\"Plan Rows\":1,\"Plan Width\":40,\"Relation Name\":\"customers\",\"Schema\":\"lab\",\"Startup Cost\":\"0.0\",\"Total Cost\":\"1167.0\"}},\"request_calls\":null,\"sql\":\"SELECT id FROM lab.customers WHERE lower(email) = $1\"}",
+  "output": "{\"api\":1,\"error\":null,\"fingerprint\":{\"canonical_sql\":\"select id from lab.customers where lower(email) = $1\",\"id\":\"4e5f607182930415\",\"scheme\":2},\"ok\":true,\"rule_findings\":[{\"confidence\":\"0.9\",\"index\":{\"keys\":[{\"column\":\"email\",\"descending\":false,\"function\":\"lower\"}],\"schema_name\":\"lab\",\"table\":\"customers\"},\"kind\":\"index\",\"rationale\":\"function_in_where on lab.customers\",\"rule_name\":\"function_in_where\",\"source\":\"rules\"}]}",
+  "parity_sha256": "5ccb5293c15a525fccf4ed4846c94eb6572c8165424fd28eba2019e2743ad68a"
+}

@@ -1,0 +1,7 @@
+{
+  "engines": {
+    "pydantic": "2.12.5",
+    "sqlglot": "30.38.0"
+  },
+  "pyodide": "314.0.8"
+}

@@ -280,6 +280,20 @@ class Recorder:
                 else:
                     self._samples.append(SlowSample(fingerprint_id, duration_ms, request_id, now))
 
+    @property
+    def dropped(self) -> int:
+        """Observations dropped since the last :meth:`take`."""
+        return self._dropped
+
+    def is_empty(self) -> bool:
+        """True when nothing was recorded since the last :meth:`take`."""
+        return not (self._fps or self._dropped)
+
+    def fingerprint_ids(self) -> frozenset[str]:
+        """The fingerprints recorded since the last :meth:`take`."""
+        with self._lock:
+            return frozenset(self._fps)
+
     def take(self) -> Taken:
         """Take everything recorded so far in constant time, leaving the recorder empty."""
         with self._lock:

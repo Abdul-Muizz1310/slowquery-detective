@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import subprocess
@@ -131,7 +132,25 @@ def test_PK_09_build_job_smoke_tests_the_wheel() -> None:
     assert any(ln.startswith("uv pip install") and "[fastapi,postgres]" in ln for ln in lines)
     assert any(ln.startswith("full/bin/python") and "import install" in ln for ln in lines)
     assert ".dist-info/licenses/LICENSE" in script
+    assert "slowquery_detective/prompts/llm_explain.md" in script
     assert 'n.endswith("/LICENSE")' in script
+
+
+def test_PK_08_no_test_is_written_for_a_line_number() -> None:
+    tests = ROOT / "tests"
+    assert not (tests / "unit" / "test_coverage_gaps.py").exists()
+    assert not (tests / "unit" / "test_hooks_coverage.py").exists()
+    cited = re.compile(r"\b" + "line" + r"s? \d+", re.IGNORECASE)
+    for path in tests.rglob("test_*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+                text = f"{getattr(node, 'name', '')} {ast.get_docstring(node) or ''}"
+                assert not cited.search(text.replace("_", " ")), f"{path.name}: {text[:80]}"
+
+
+def test_PK_17_no_module_is_exempt_from_a_floor() -> None:
+    assert pyproject()["tool"]["coverage"]["run"]["omit"] == []
 
 
 def test_PK_13_lint_job_runs_ruff_mypy_and_the_typed_consumer() -> None:
@@ -140,6 +159,7 @@ def test_PK_13_lint_job_runs_ruff_mypy_and_the_typed_consumer() -> None:
         "uv run ruff check .",
         "uv run ruff format --check .",
         "uv run mypy src/",
+        "uv run mypy scripts/",
         "uv run mypy --strict tests/typing/consumer.py",
     ):
         assert command in runs, command

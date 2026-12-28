@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -20,9 +21,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import InMemoryStoreWriter, install
+from slowquery_detective.core.schemas import QueryListV1, RequestViewV1, StatusV1, json_schema
 from slowquery_detective.core.verdict import Finding, Verdict
 from slowquery_detective.recorder import Batch
-from slowquery_detective.testing import _finding
+from slowquery_detective.store import ListQuery
+from slowquery_detective.testing import _finding, _fingerprint, _request
+from tests import route_checks
+from tests.schema_files import assert_schema_file
 
 UNREACHABLE = "postgresql+asyncpg://u:p@127.0.0.1:1/db"
 FP = "0123456789abcdef"
@@ -56,7 +61,7 @@ async def _client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
 
 
 def _observe(app: FastAPI, ms: float, rid: str | None, fp: str = FP, sql: str = SQL) -> None:
-    app.state.slowquery_runtime.recorder.observe(fp, sql, ms, rid, "select")
+    app.state.slowquery._runtime.recorder.observe(fp, sql, ms, rid, "select")
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +102,18 @@ async def test_45_authorize_outcomes(engine: AsyncEngine, hook: Any, status: int
     async with _client(app) as c:
         resp = await c.get("/_slowquery/queries")
     assert resp.status_code == status
+
+
+async def test_a_hook_that_raises_is_logged_once_a_minute(
+    engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Anyone may call the routes, so a caller decides how often this happens."""
+    app = _app(engine, authorize=_boom)
+    async with _client(app) as c:
+        for _ in range(5):
+            assert (await c.get("/_slowquery/queries")).status_code == 403
+    records = [r for r in caplog.records if r.getMessage().endswith("authorize_failed")]
+    assert [r.error for r in records] == ["RuntimeError"]  # type: ignore[attr-defined]
 
 
 async def test_45_sync_hook_returning_true_is_accepted(engine: AsyncEngine) -> None:
@@ -216,7 +233,7 @@ async def test_24_list_flushes_pending_and_returns_exact_fields(engine: AsyncEng
         _observe(app, 5.0, "R1")
         _observe(app, 7.0, "R1")
         _observe(app, 1.0, None, fp="fedcba9876543210", sql="select 1")
-        app.state.slowquery_runtime.buffer.record(FP, 5.0)
+        app.state.slowquery._runtime.buffer.record(FP, 5.0)
         resp = await c.get("/_slowquery/queries")
         assert resp.status_code == 200
         rows = resp.json()
@@ -247,7 +264,7 @@ async def test_25_detail_shape(engine: AsyncEngine) -> None:
     app = _app(engine, threshold_ms=10)
     async with _client(app) as c:
         _observe(app, 50.0, "R1")
-        store = app.state.slowquery_store
+        store = app.state.slowquery.store
         await store.upsert_plan(
             "paper-trail", FP, {"Plan": {"Node Type": "Seq Scan"}}, 3.0, datetime.now(UTC)
         )
@@ -350,7 +367,7 @@ class FailingWrites(InMemoryStoreWriter):
 async def test_44_failed_flush_keeps_the_batch_for_the_next_one(engine: AsyncEngine) -> None:
     store = FailingWrites()
     app = _app(engine, store=store)
-    runtime = app.state.slowquery_runtime
+    runtime = app.state.slowquery._runtime
     async with app.router.lifespan_context(app):
         _observe(app, 5.0, "R1")
         await runtime.flush()
@@ -432,7 +449,7 @@ async def test_27_a_second_lifespan_observes_again(engine: AsyncEngine) -> None:
     assert engine.sync_engine._slowquery_attached is False
     async with app.router.lifespan_context(app):
         assert engine.sync_engine._slowquery_attached is True
-        assert app.state.slowquery_runtime.ready
+        assert app.state.slowquery._runtime.ready
 
 
 def test_27_lifespans_on_different_event_loops_both_work(engine: AsyncEngine) -> None:
@@ -447,7 +464,7 @@ def test_27_lifespans_on_different_event_loops_both_work(engine: AsyncEngine) ->
     from slowquery_detective.explain import ExplainJob
 
     app = _app(engine)
-    runtime = app.state.slowquery_runtime
+    runtime = app.state.slowquery._runtime
     for i in range(3):
         with TestClient(app) as client:
             assert client.get("/_slowquery/queries").status_code == 200
@@ -496,3 +513,262 @@ async def test_45_starlette_http_exception_from_the_hook_propagates(engine: Asyn
     app = _app(engine, authorize=_hook)
     async with _client(app) as c:
         assert (await c.get("/_slowquery/queries")).status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# The v1 routes (08 section 15; the same checks run on Postgres in test_routes_pg.py)
+# ---------------------------------------------------------------------------
+
+V1_PATHS = [
+    "/v1/queries",
+    f"/v1/queries/{FP}",
+    "/v1/requests/R",
+    "/v1/status",
+    "/queries",
+    f"/queries/{FP}",
+]
+
+
+@pytest.fixture()
+async def sqlite() -> AsyncIterator[AsyncEngine]:
+    made = create_async_engine("sqlite+aiosqlite://")
+    yield made
+    await made.dispose()
+
+
+@pytest.mark.parametrize("check", route_checks.CHECKS, ids=lambda check: check.__name__)
+async def test_API_13_to_API_15_API_17_API_27_on_the_memory_store(
+    sqlite: AsyncEngine, check: Any
+) -> None:
+    app, detective = route_checks.host(sqlite)
+    async with route_checks.client(app) as c:
+        await route_checks.fill(detective)
+        await check(c)
+
+
+async def test_API_17_a_long_request_on_the_memory_store(sqlite: AsyncEngine) -> None:
+    app, detective = route_checks.host(sqlite)
+    async with route_checks.client(app) as c:
+        await route_checks.check_a_long_request(c, detective)
+
+
+async def test_a_read_answers_when_its_flush_fails(
+    sqlite: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """15.1: a flush failure does not fail the read."""
+
+    async def boom() -> None:
+        raise RuntimeError("zqboom")
+
+    app, detective = route_checks.host(sqlite)
+    async with route_checks.client(app) as c:
+        await route_checks.fill(detective)
+        monkeypatch.setattr(detective._runtime, "flush", boom)
+        assert len((await route_checks.v1(c, QueryListV1, "/queries")).items) == 7
+        monkeypatch.undo()
+
+
+async def test_a_float_sort_key_survives_the_cursor(sqlite: AsyncEngine) -> None:
+    """Rows a hair apart: a rounded key would repeat one or skip one."""
+    app, detective = route_checks.host(sqlite)
+    totals = [0.1 + 0.2, 0.3, 1 / 3, 1e-9, 123456789.123456789, 2.0**53 + 2]
+    async with route_checks.client(app) as c:
+        assert detective.store is not None
+        rows = {f"{k:016x}": _fingerprint(total=total) for k, total in enumerate(totals)}
+        await detective.store.write_batch("one", Batch(fingerprints=rows))
+        assert await route_checks.listed(c) == [
+            f"{k:016x}" for k in sorted(range(len(totals)), key=lambda k: -totals[k])
+        ]
+
+
+async def test_a_request_view_says_when_it_is_cut(sqlite: AsyncEngine) -> None:
+    app, detective = route_checks.host(sqlite)
+    async with route_checks.client(app) as c:
+        assert detective.store is not None
+        ids = [f"{k:016x}" for k in range(501)]
+        await detective.store.write_batch(
+            "one",
+            Batch(
+                fingerprints=dict.fromkeys(ids, _fingerprint()),
+                requests={("R", fid): _request() for fid in ids},
+            ),
+        )
+        view = await route_checks.v1(c, RequestViewV1, "/requests/R")
+    assert (len(view.statements), view.truncated, view.totals.fingerprints) == (500, True, 501)
+
+
+async def test_ST_19_API_16_a_store_that_is_down(sqlite: AsyncEngine) -> None:
+    store = FlakyStore()
+    app, _ = route_checks.host(sqlite, store=store)
+    async with route_checks.client(app) as c:
+        status = await route_checks.v1(c, StatusV1, "/status")
+        assert status.store.state == "backoff"
+        assert status.recorder.pending_fingerprints == 0
+        await c.get("/three", headers={"X-Request-Id": "R"})
+        for path in V1_PATHS:
+            answer = await c.get(f"/_slowquery{path}")
+            if path == "/v1/status":
+                assert answer.json()["recorder"]["pending_fingerprints"] == 3
+                continue
+            detail = (
+                "store_unavailable" if path.startswith("/v1") else "slowquery store unavailable"
+            )
+            assert (answer.status_code, answer.json()) == (503, {"detail": detail}), path
+        assert store.starts == 1
+
+
+async def test_a_v1_read_that_fails_answers_503(sqlite: AsyncEngine) -> None:
+    class FailingReads(InMemoryStoreWriter):
+        async def list_queries(self, *_: Any, **__: Any) -> Any:
+            raise ConnectionResetError("dropped")
+
+        request_view = get_query = list_queries
+
+    app, _ = route_checks.host(sqlite, store=FailingReads())
+    async with route_checks.client(app) as c:
+        for path in V1_PATHS[:3]:
+            answer = await c.get(f"/_slowquery{path}")
+            assert (answer.status_code, answer.json()) == (503, {"detail": "store_unavailable"})
+
+
+@pytest.mark.parametrize("path", V1_PATHS)
+@pytest.mark.parametrize(
+    ("hook", "status"),
+    [(None, 403), (_deny, 403), (lambda _r: False, 403), (_raise_401, 401), (_boom, 403)],
+)
+async def test_API_18_every_route_asks_first(
+    sqlite: AsyncEngine, path: str, hook: Any, status: int
+) -> None:
+    app, _ = route_checks.host(sqlite, authorize=hook)
+    async with route_checks.client(app) as c:
+        bad = await c.get(f"/_slowquery{path}", params={"limit": 0, "cursor": "x"})
+    assert bad.status_code == status  # never 422: the caller is refused before validation
+
+
+@pytest.mark.parametrize("path", ["/v1/queries", "/v1/requests/R", "/v1/status", "/queries"])
+async def test_API_18_a_sync_hook_may_say_yes(sqlite: AsyncEngine, path: str) -> None:
+    app, _ = route_checks.host(sqlite, authorize=lambda _r: True)
+    async with route_checks.client(app) as c:
+        assert (await c.get(f"/_slowquery{path}")).status_code == 200
+
+
+async def test_API_28_reads_that_arrive_together_share_one_flush(sqlite: AsyncEngine) -> None:
+    class Counting(InMemoryStoreWriter):
+        writes = 0
+        down = False
+
+        async def write_batch(self, service: str, batch: Batch) -> None:
+            self.writes += 1
+            await asyncio.sleep(0.01)
+            if self.down:
+                raise ConnectionResetError
+            await super().write_batch(service, batch)
+
+    store = Counting()
+    app, _ = route_checks.host(sqlite, store=store)
+    async with route_checks.client(app) as c:
+        await c.get("/three", headers={"X-Request-Id": "R"})
+        views = await asyncio.gather(
+            *(route_checks.v1(c, RequestViewV1, "/requests/R") for _ in range(10))
+        )
+        assert [len(view.statements) for view in views] == [3] * 10
+        assert store.writes == 1
+
+        # The same while writes fail: one try for all of them, and the reads still answer.
+        store.down = True
+        await c.get("/three", headers={"X-Request-Id": "R2"})
+        views = await asyncio.gather(
+            *(route_checks.v1(c, RequestViewV1, "/requests/R2") for _ in range(10))
+        )
+        assert [len(view.statements) for view in views] == [0] * 10
+        assert store.writes == 2
+        store.down = False
+        assert len((await route_checks.v1(c, RequestViewV1, "/requests/R2")).statements) == 3
+
+
+async def test_API_28_a_statement_recorded_during_a_flush_is_in_the_next_answer(
+    sqlite: AsyncEngine,
+) -> None:
+    """Sharing must not hand out a flush that began before the statement ran."""
+    began, finish = asyncio.Event(), asyncio.Event()
+
+    class Slow(InMemoryStoreWriter):
+        async def write_batch(self, service: str, batch: Batch) -> None:
+            if not finish.is_set():
+                began.set()
+                await finish.wait()
+            await super().write_batch(service, batch)
+
+    app, detective = route_checks.host(sqlite, store=Slow())
+    async with route_checks.client(app) as c:
+        await c.get("/three", headers={"X-Request-Id": "EARLY"})
+        first = asyncio.create_task(detective.flush())
+        await began.wait()
+        await c.get("/three", headers={"X-Request-Id": "LATE"})
+        reads = [
+            asyncio.create_task(route_checks.v1(c, RequestViewV1, "/requests/LATE"))
+            for _ in range(3)
+        ]
+        await asyncio.sleep(0.01)
+        finish.set()
+        assert [len((await read).statements) for read in reads] == [3] * 3
+        await first
+
+
+async def test_API_28_a_cancelled_flush_is_not_shared(sqlite: AsyncEngine) -> None:
+    entered = asyncio.Event()
+
+    class Stuck(InMemoryStoreWriter):
+        stuck = True
+
+        async def write_batch(self, service: str, batch: Batch) -> None:
+            if self.stuck:
+                self.stuck = False
+                entered.set()
+                await asyncio.sleep(60)
+            await super().write_batch(service, batch)
+
+    app, detective = route_checks.host(sqlite, store=Stuck())
+    async with route_checks.client(app) as c:
+        await c.get("/three", headers={"X-Request-Id": "R"})
+        lock = detective._runtime._flush_lock  # type: ignore[union-attr]
+        async with lock:  # both wait, so the second could take the first one's result
+            leaver = asyncio.create_task(detective.flush())
+            await asyncio.sleep(0)
+            stayer = asyncio.create_task(route_checks.v1(c, RequestViewV1, "/requests/R"))
+            await asyncio.sleep(0.01)
+        await entered.wait()
+        leaver.cancel()
+        assert len((await stayer).statements) == 3
+
+
+# ---------------------------------------------------------------------------
+# The committed JSON Schema (API-19)
+# ---------------------------------------------------------------------------
+
+SCHEMA = Path(__file__).resolve().parents[2] / "docs" / "site" / "reference" / "http-v1.schema.json"
+
+
+def test_API_19_the_schema_file_is_current() -> None:
+    schema = json_schema()
+    assert schema["title"] == "slowquery-detective HTTP v1"
+    assert {"QueryListV1", "QueryDetailV1", "RequestViewV1", "StatusV1"} <= set(schema["$defs"])
+    assert_schema_file(SCHEMA, schema)
+
+
+async def test_API_24_status_is_the_same_through_both_doors(sqlite: AsyncEngine) -> None:
+    app, detective = route_checks.host(sqlite)
+    async with route_checks.client(app) as c:
+        status = await route_checks.v1(c, StatusV1, "/status")
+        assert status == await detective.status()
+        assert (await c.get("/_slowquery/v1/status")).headers["content-type"] == "application/json"
+
+
+async def test_the_list_of_another_service_is_never_served(sqlite: AsyncEngine) -> None:
+    app, detective = route_checks.host(sqlite)
+    async with route_checks.client(app) as c:
+        assert detective.store is not None
+        await detective.store.write_batch("two", Batch(fingerprints={FP: _fingerprint()}))
+        assert await route_checks.listed(c) == []
+        assert (await c.get(f"/_slowquery/v1/queries/{FP}")).status_code == 404
+        assert (await detective.store.list_queries("two", ListQuery())).items != ()

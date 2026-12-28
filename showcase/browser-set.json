@@ -1,0 +1,10 @@
+{
+  "packages": [
+    "annotated-types",
+    "pydantic",
+    "pydantic-core",
+    "sqlglot",
+    "typing-extensions",
+    "typing-inspection"
+  ]
+}

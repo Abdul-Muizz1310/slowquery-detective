@@ -25,11 +25,13 @@ from slowquery_detective.errors import MissingExtraError
 from slowquery_detective.tagging import current_request_id, request_scope, trust_current_request
 
 if TYPE_CHECKING:
-    from slowquery_detective.core import Rule, Suggestion
+    from slowquery_detective.core import Rule, RuleContext, Suggestion, default_rules
     from slowquery_detective.core.schemas import QueryDetail, QueryRow, SuggestionOut
+    from slowquery_detective.detective import Detective
     from slowquery_detective.fastapi import install
-    from slowquery_detective.llm_explainer import LlmConfig
+    from slowquery_detective.llm_config import LlmConfig
     from slowquery_detective.pg_store import PostgresStoreWriter
+    from slowquery_detective.settings import SlowquerySettings
     from slowquery_detective.store import InMemoryStoreWriter, StoreWriter
 
 try:
@@ -42,20 +44,25 @@ _logging.getLogger("slowquery_detective").addHandler(_logging.NullHandler())
 
 # name -> module that defines it (loaded on first access)
 _LAZY: dict[str, str] = {
+    "Detective": "slowquery_detective.detective",
     "InMemoryStoreWriter": "slowquery_detective.store",
-    "LlmConfig": "slowquery_detective.llm_explainer",
+    "LlmConfig": "slowquery_detective.llm_config",
     "PostgresStoreWriter": "slowquery_detective.pg_store",
     "QueryDetail": "slowquery_detective.core.schemas",
     "QueryRow": "slowquery_detective.core.schemas",
     "Rule": "slowquery_detective.core",
+    "RuleContext": "slowquery_detective.core",
+    "SlowquerySettings": "slowquery_detective.settings",
     "StoreWriter": "slowquery_detective.store",
     "Suggestion": "slowquery_detective.core",
     "SuggestionOut": "slowquery_detective.core.schemas",
+    "default_rules": "slowquery_detective.core",
     "install": "slowquery_detective.fastapi",
 }
-_FASTAPI_EXTRA_MODULES = frozenset({"fastapi", "starlette", "httpx"})
+_FASTAPI_EXTRA_MODULES = frozenset({"fastapi", "starlette"})
 
 __all__ = [
+    "Detective",
     "InMemoryStoreWriter",
     "LlmConfig",
     "MissingExtraError",
@@ -63,11 +70,14 @@ __all__ = [
     "QueryDetail",
     "QueryRow",
     "Rule",
+    "RuleContext",
+    "SlowquerySettings",
     "StoreWriter",
     "Suggestion",
     "SuggestionOut",
     "__version__",
     "current_request_id",
+    "default_rules",
     "install",
     "request_scope",
     "trust_current_request",

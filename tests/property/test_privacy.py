@@ -1,29 +1,35 @@
-"""Spec 08 section 7.2: PV-05 (hostile shapes), PV-08, PV-09, PV-11 and PV-20.
+"""Spec 08 section 7.2: PV-05 (hostile shapes), PV-08, PV-09, PV-10, PV-11 and PV-20.
 
 Every property runs at least 200 examples. A literal is a sentinel of at least
 four characters from an alphabet no template word can contain, so a substring
-check is exact. PV-10 (the routes) waits for the v1 routes (T12b).
+check is exact.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 from sqlalchemy import create_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.core.fingerprint import clear_caches, fingerprint
+from slowquery_detective.core.rules import default_rules
 from slowquery_detective.core.scrub import scrub_plan
 from slowquery_detective.core.sqltext import normalize
+from slowquery_detective.explain import ExplainWorker
 from slowquery_detective.hooks import Observation, attach, detach
+from tests import route_checks
+from tests.unit.test_explain_worker import HOST, FakeEngine
 
 EXAMPLES = 300
 
@@ -335,6 +341,64 @@ def test_PV_09_the_hook_path_logs_no_literal(
     [observation] = seen
     assert sentinel.lower() not in observation.fingerprint.canonical_sql.lower()
     assert [t for t in handler.text if sentinel.lower() in t.lower()] == []
+
+
+# --------------------------------------------------------------------------
+# PV-10: what the routes serve
+# --------------------------------------------------------------------------
+
+
+async def _every_response(cases: list[tuple[str, str]]) -> list[str]:
+    """Record the statements as slow reads of one request, explain them, and read each route."""
+    engine = create_async_engine("sqlite+aiosqlite://")
+    app, detective = route_checks.host(engine)
+    runtime = detective._runtime
+    assert runtime is not None
+    [(_, sentinel), *_] = cases
+    plan = {
+        "Plan": {
+            "Node Type": "Seq Scan",
+            "Relation Name": "orders",
+            "Total Cost": 9.0,
+            "Filter": f"(note = '{sentinel}'::text)",
+            "Output": [f"'{sentinel}'::text"],
+        }
+    }
+    runtime.worker = ExplainWorker(
+        HOST,
+        runtime.store,
+        default_rules(),
+        None,
+        service="one",
+        engine_factory=lambda *_: cast(AsyncEngine, FakeEngine([plan])),
+    )
+    bodies = []
+    async with route_checks.client(app) as c:
+        for sql, _ in cases:
+            for _ in range(10):  # so the N+1 rule has something to say
+                runtime.observe(Observation(fingerprint(sql), 500.0, sql, (sentinel,), False, "R"))
+        await detective.flush()
+        await runtime.worker.process_pending()
+        paths = ["/v1/queries", "/v1/requests/R", "/v1/status", "/queries", "/queries?request_id=R"]
+        listing = await c.get("/_slowquery/v1/queries")
+        for row in listing.json()["items"]:
+            paths += [f"/v1/queries/{row['id']}", f"/queries/{row['id']}"]
+        assert len(paths) > 5
+        for path in paths:
+            response = await c.get(f"/_slowquery{path}")
+            assert response.status_code == 200, path
+            bodies.append(response.text)
+    await engine.dispose()
+    return bodies
+
+
+@settings(max_examples=200, deadline=None)
+@given(st.lists(statements, min_size=1, max_size=3))
+def test_PV_10_no_route_serves_a_literal(cases: list[tuple[str, str]]) -> None:
+    clear_caches()
+    bodies = asyncio.run(_every_response(cases))
+    for _, sentinel in cases:
+        assert [body for body in bodies if sentinel.lower() in body.lower()] == []
 
 
 # --------------------------------------------------------------------------

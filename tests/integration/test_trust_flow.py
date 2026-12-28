@@ -118,7 +118,7 @@ async def test_RU_44_LAB_4_through_an_endpoint(
     )
     async with client(app) as c:
         assert (await c.get("/lab/n-plus-one", headers={"X-Request-Id": "R"})).json() > 0
-        runtime = app.state.slowquery_runtime
+        runtime = app.state.slowquery._runtime
         [statement] = (await runtime.request_view("R", limit=10)).statements
         assert (statement.calls, statement.n_plus_one) == (25, True)
         [suggestion] = statement.suggestions

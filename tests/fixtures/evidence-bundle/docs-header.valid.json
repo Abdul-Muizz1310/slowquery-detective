@@ -1,0 +1,40 @@
+{
+  "built_at": "2026-12-06T14:03:09Z",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "files": [
+    {
+      "bytes": 228,
+      "path": "changelog.md",
+      "sha256": "1aacbfe21de3dc37e4f70a85e6fe02ff4c3e06d170528490a4232f8580b0b623"
+    },
+    {
+      "bytes": 376,
+      "path": "concepts/fenced-regions.md",
+      "sha256": "78638f71d156b0c02c9f0715bdbab7f0bc31f29c4380a1ef2ec9a042d9e7eea6"
+    },
+    {
+      "bytes": 510,
+      "path": "guides/keep-in-sync.md",
+      "sha256": "a1825ca15aed3f7e83cd9de299806c9aa29b4fc5800bb2f7099af8ef9251c447"
+    },
+    {
+      "bytes": 597,
+      "path": "index.md",
+      "sha256": "31207e4947972cce960adedd007cd7b25dfed98056d57f0e04cd4ea4ce310a39"
+    },
+    {
+      "bytes": 297,
+      "path": "reference/cli.md",
+      "sha256": "a1db9945523131ff76a193f612b640789693f44c9d112390e8c6cdda6af0e64f"
+    },
+    {
+      "bytes": 51,
+      "path": "reference/service.schema.json",
+      "sha256": "fc0d246e33a2e18321568dd485878ba257c799d6cc2c6e98455e6c3e2874cca0"
+    }
+  ],
+  "package": "feathers-cli",
+  "schema": "muizz.docs-header/1",
+  "tag": "v0.3.0rc1",
+  "version": "0.3.0rc1"
+}

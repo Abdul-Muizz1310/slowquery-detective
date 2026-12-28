@@ -37,6 +37,7 @@ async def test_16_engine_is_small_and_separate() -> None:
     store = PostgresStoreWriter("postgresql://u:p@127.0.0.1:1/db")
     try:
         assert store.engine.pool.size() == 2  # type: ignore[attr-defined]
+        assert store.engine.sync_engine.hide_parameters  # no advice in a logged error (H4)
         assert store.url == "postgresql+asyncpg://u:p@127.0.0.1:1/db"
     finally:
         await store.close()

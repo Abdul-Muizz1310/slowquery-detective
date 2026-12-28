@@ -1,0 +1,65 @@
+{
+  "page": "## Install\n\ntext\n\n## Run `feathers new`\n\ntext\n\n## What's new in 0.3\n\ntext\n\n## Install\n\ntext\n\n## Install 1\n\ntext\n\n## Install\n\ntext\n\n## `--force` and `--check`\n\ntext\n\n## Limits: pages, area & time\n\ntext\n\n## snake_case names\n\ntext\n\n## **Bold** and _italic_ text\n\ntext\n\n## C++ / Python (3.12+)\n\ntext\n\n## Two  spaces\n\ntext\n\n## Version 2.0 -- final\n\ntext\n\n## Footnotes\n\ntext\n\n## 100% coverage?\n\ntext\n",
+  "pairs": [
+    {
+      "heading": "Install",
+      "slug": "install"
+    },
+    {
+      "heading": "Run `feathers new`",
+      "slug": "run-feathers-new"
+    },
+    {
+      "heading": "What's new in 0.3",
+      "slug": "whats-new-in-03"
+    },
+    {
+      "heading": "Install",
+      "slug": "install-1"
+    },
+    {
+      "heading": "Install 1",
+      "slug": "install-1-1"
+    },
+    {
+      "heading": "Install",
+      "slug": "install-2"
+    },
+    {
+      "heading": "`--force` and `--check`",
+      "slug": "--force-and---check"
+    },
+    {
+      "heading": "Limits: pages, area & time",
+      "slug": "limits-pages-area--time"
+    },
+    {
+      "heading": "snake_case names",
+      "slug": "snake_case-names"
+    },
+    {
+      "heading": "**Bold** and _italic_ text",
+      "slug": "bold-and-italic-text"
+    },
+    {
+      "heading": "C++ / Python (3.12+)",
+      "slug": "c--python-312"
+    },
+    {
+      "heading": "Two  spaces",
+      "slug": "two--spaces"
+    },
+    {
+      "heading": "Version 2.0 -- final",
+      "slug": "version-20----final"
+    },
+    {
+      "heading": "Footnotes",
+      "slug": "footnotes"
+    },
+    {
+      "heading": "100% coverage?",
+      "slug": "100-coverage"
+    }
+  ]
+}

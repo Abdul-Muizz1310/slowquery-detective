@@ -1,0 +1,7 @@
+{
+  "case": null,
+  "function": "slowquery_detective.core.versions_json",
+  "input": null,
+  "output": "{\"api\":1,\"engines\":{\"pydantic\":\"2.12.5\",\"sqlglot\":\"30.38.0\"},\"error\":null,\"ok\":true,\"package\":{\"name\":\"slowquery-detective\",\"version\":\"0.3.0rc1\"}}",
+  "parity_sha256": null
+}

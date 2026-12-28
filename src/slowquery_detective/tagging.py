@@ -84,7 +84,11 @@ def current_tag() -> RequestTag | None:
 
 
 def current_request_id() -> str | None:
-    """The request id of the request this code runs on behalf of, if any, trusted or not."""
+    """The request id of the request this code runs on behalf of, if any, trusted or not.
+
+    It is what the client sent. Before the host has verified the client, do not
+    keep it for a later :class:`request_scope`, which would trust it.
+    """
     tag = _TAG.get()
     return None if tag is None else tag.id
 
@@ -118,7 +122,12 @@ class request_scope:  # noqa: N801 - used like contextlib's lower-case managers
     tagged request, the request's id). Tasks created inside the scope keep the
     id. ``request_id`` must pass the same rule as the ``X-Request-Id`` header:
     an id the middleware would ignore raises ``ValueError``, a non-``str``
-    raises ``TypeError``. The host chose the id, so it is trusted.
+    raises ``TypeError``.
+
+    The id is trusted, because the host chose it. An id that came from a client,
+    as :func:`current_request_id` returns it, belongs here only when the host
+    trusted that request: otherwise anyone who can start a job can have rows
+    written under an id of their choice.
     """
 
     __slots__ = ("_request_id", "_token")
@@ -221,7 +230,9 @@ class RequestIdMiddleware:
         try:
             request_id = None if self._excluded(scope) else _header_request_id(scope)
         except Exception as exc:  # the request goes on, untagged; the header is not logged
-            self._log.error("slowquery.tagging.failed", extra={"error": type(exc).__name__})
+            self._log.error(
+                "slowquery_detective.tagging.failed", extra={"error": type(exc).__name__}
+            )
             return None
         if request_id is None:
             return None

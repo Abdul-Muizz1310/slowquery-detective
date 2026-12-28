@@ -55,7 +55,7 @@ class CountingStore(InMemoryStoreWriter):
 def _runtime(engine: AsyncEngine, store: InMemoryStoreWriter | None = None, **kw: int) -> Runtime:
     app = FastAPI()
     install(app, engine, service="magpie", store=store or InMemoryStoreWriter(), **kw)
-    runtime: Runtime = app.state.slowquery_runtime
+    runtime: Runtime = app.state.slowquery._runtime
     return runtime
 
 
@@ -330,7 +330,10 @@ async def test_27_stop_survives_failing_final_flush_and_on_stop(
     with caplog.at_level(logging.ERROR, logger="slowquery_detective.runtime"):
         await rt.stop()
     messages = {r.getMessage() for r in caplog.records}
-    assert {"slowquery.runtime.final_flush_failed", "slowquery.runtime.on_stop_failed"} <= messages
+    assert {
+        "slowquery_detective.runtime.final_flush_failed",
+        "slowquery_detective.runtime.on_stop_failed",
+    } <= messages
 
 
 async def test_44_a_cancelled_flush_keeps_its_batch(engine: AsyncEngine) -> None:
@@ -669,4 +672,4 @@ async def test_dropped_observations_are_logged_once_a_minute(
         for _ in range(5):
             rt.recorder.observe("a" * 16, "select ?", -1.0, None, "select")  # counted as dropped
             await rt.flush()
-    assert [r.getMessage() for r in caplog.records] == ["slowquery.runtime.dropped"]
+    assert [r.getMessage() for r in caplog.records] == ["slowquery_detective.runtime.dropped"]

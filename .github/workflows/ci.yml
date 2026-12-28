@@ -27,6 +27,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy src/
+      - run: uv run mypy scripts/
       - run: uv run mypy --strict tests/typing/consumer.py
 
   test:
@@ -136,6 +137,7 @@ jobs:
           wheel = glob.glob("dist/*.whl")[0]
           names = zipfile.ZipFile(wheel).namelist()
           assert any(n.endswith(".dist-info/licenses/LICENSE") for n in names), names
+          assert "slowquery_detective/prompts/llm_explain.md" in names, names
           sdist = glob.glob("dist/*.tar.gz")[0]
           assert any(n.endswith("/LICENSE") for n in tarfile.open(sdist).getnames())
           PY

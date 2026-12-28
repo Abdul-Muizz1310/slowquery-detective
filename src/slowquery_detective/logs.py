@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -22,6 +23,29 @@ _MAX_BACKOFF_S: Final = 60.0
 Clock = Callable[[], float]
 
 
+class DatabaseError(Exception):
+    """Stands in a record for what a driver raised: its class and SQLSTATE, and none of its words.
+
+    Postgres quotes the row that it refused, and SQLAlchemy the statement.
+    """
+
+
+def _without_words(exc: BaseException) -> BaseException:
+    """``exc`` as it may be logged. An error that comes from no database stays as it is."""
+    link: BaseException | None = exc
+    seen: set[int] = set()
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
+        wrapped = getattr(link, "orig", None)  # how SQLAlchemy keeps the driver's error
+        if isinstance(wrapped, BaseException):
+            cause = wrapped.__cause__ or wrapped
+            state = getattr(cause, "sqlstate", None)
+            words = f"{type(cause).__name__}, SQLSTATE {state}"
+            return DatabaseError(words).with_traceback(exc.__traceback__)
+        link = link.__cause__ or link.__context__
+    return exc
+
+
 def _emit(
     logger: logging.Logger,
     level: int,
@@ -30,7 +54,9 @@ def _emit(
     exc_info: bool | BaseException = False,
 ) -> None:
     try:
-        logger.log(level, event, extra=dict(extra), exc_info=exc_info)
+        raised = sys.exc_info()[1] if exc_info is True else exc_info or None
+        shown = None if raised is None else _without_words(raised)
+        logger.log(level, event, extra=dict(extra), exc_info=shown)
     except Exception:  # a handler of the host failed, and there is nobody to tell
         return
 
@@ -106,6 +132,10 @@ class OutageLog:
             {"error": type(exc).__name__, "failures": self._failures},
             exc if first else False,
         )
+
+    @property
+    def active(self) -> bool:
+        return self._failures > 0
 
     def recovered(self) -> None:
         failures, self._failures = self._failures, 0

@@ -1,0 +1,7 @@
+{
+  "case": "selective_seq_scan",
+  "function": "slowquery_detective.core.replay_json",
+  "input": "{\"catalog_facts\":{\"functions\":[],\"relations\":[{\"columns\":[{\"n_distinct\":\"-1.0\",\"name\":\"email\",\"type\":\"text\"},{\"n_distinct\":\"5.0\",\"name\":\"country\",\"type\":\"text\"}],\"indexes\":[{\"keys\":[\"id\"],\"method\":\"btree\",\"name\":\"customers_pkey\",\"partial\":false,\"unique\":true,\"valid\":true}],\"name\":\"customers\",\"relpages\":417,\"reltuples\":\"50000.0\",\"schema_name\":\"lab\"}]},\"plan\":{\"Plan\":{\"Alias\":\"customers\",\"Filter\":\"(x = $1)\",\"Node Type\":\"Seq Scan\",\"Plan Rows\":1,\"Plan Width\":40,\"Relation Name\":\"customers\",\"Schema\":\"lab\",\"Startup Cost\":\"0.0\",\"Total Cost\":\"1042.0\"}},\"request_calls\":null,\"sql\":\"SELECT id, email, created_at FROM lab.customers WHERE email = $1\"}",
+  "output": "{\"api\":1,\"error\":null,\"fingerprint\":{\"canonical_sql\":\"select id, email, created_at from lab.customers where email = $1\",\"id\":\"0a1b2c3d4e5f6071\",\"scheme\":2},\"ok\":true,\"rule_findings\":[{\"confidence\":\"0.9\",\"index\":{\"keys\":[{\"column\":\"email\",\"descending\":false,\"function\":null}],\"schema_name\":\"lab\",\"table\":\"customers\"},\"kind\":\"index\",\"rationale\":\"selective_seq_scan on lab.customers\",\"rule_name\":\"selective_seq_scan\",\"source\":\"rules\"}]}",
+  "parity_sha256": "25886d455641b6cc2f890a2e075c278ea2f27d4c3c59200a0b1d6d0b30fc50c2"
+}

@@ -51,6 +51,25 @@ def test_43_rejects_non_async_postgres_urls(url: str) -> None:
         normalise_store_url(url)
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://user:zqsecret",  # the host is forgotten, so this reads as a port
+        "postgresql+psycopg://user:zqsecret",
+        "postgresql://u:a@b:zqsecret@h/db",  # an @ that is not encoded
+        "postgresql://u:zq\u2105secret@h/db",  # urlsplit refuses the character and quotes it all
+        "postgresql://u:zqsecret@[h/db",
+        "postgresql://u:zqsecret@h:port/db",
+        "postgresql://u:zqsecret@h:70000/db",
+    ],
+)
+def test_43_a_url_that_cannot_be_read_is_refused_without_a_word_of_it(url: str) -> None:
+    with pytest.raises(ValueError, match="store_url") as info:
+        normalise_store_url(url)
+    assert "zq" not in str(info.value) + repr(info.value)
+    assert info.value.__cause__ is None and info.value.__suppress_context__
+
+
 def test_43_error_never_echoes_the_password() -> None:
     with pytest.raises(ValueError) as info:
         normalise_store_url("mysql://user:hunter2@h/db")

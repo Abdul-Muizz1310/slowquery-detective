@@ -1,0 +1,478 @@
+{
+  "$defs": {
+    "CatalogFacts": {
+      "additionalProperties": false,
+      "properties": {
+        "functions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FunctionFacts"
+          },
+          "title": "Functions",
+          "type": "array"
+        },
+        "relations": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RelationFacts"
+          },
+          "title": "Relations",
+          "type": "array"
+        }
+      },
+      "required": [
+        "relations",
+        "functions"
+      ],
+      "title": "CatalogFacts",
+      "type": "object"
+    },
+    "ColumnFacts": {
+      "additionalProperties": false,
+      "properties": {
+        "n_distinct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "N Distinct"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "n_distinct"
+      ],
+      "title": "ColumnFacts",
+      "type": "object"
+    },
+    "ExistingIndex": {
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Keys",
+          "type": "array"
+        },
+        "method": {
+          "title": "Method",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "partial": {
+          "title": "Partial",
+          "type": "boolean"
+        },
+        "unique": {
+          "title": "Unique",
+          "type": "boolean"
+        },
+        "valid": {
+          "title": "Valid",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "keys",
+        "unique",
+        "valid",
+        "partial",
+        "method"
+      ],
+      "title": "ExistingIndex",
+      "type": "object"
+    },
+    "FingerprintV1": {
+      "additionalProperties": false,
+      "description": "A fingerprint as the evidence bundle records it.",
+      "properties": {
+        "canonical_sql": {
+          "title": "Canonical Sql",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "scheme": {
+          "title": "Scheme",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "scheme",
+        "canonical_sql"
+      ],
+      "title": "FingerprintV1",
+      "type": "object"
+    },
+    "FunctionFacts": {
+      "additionalProperties": false,
+      "properties": {
+        "arg_type": {
+          "title": "Arg Type",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "volatility": {
+          "enum": [
+            "immutable",
+            "stable",
+            "volatile"
+          ],
+          "title": "Volatility",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "arg_type",
+        "volatility"
+      ],
+      "title": "FunctionFacts",
+      "type": "object"
+    },
+    "IndexCandidate": {
+      "additionalProperties": false,
+      "description": "A btree index a rule proposes: one to three distinct keys on one table.",
+      "properties": {
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/IndexKey"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "title": "Keys",
+          "type": "array"
+        },
+        "schema_name": {
+          "title": "Schema Name",
+          "type": "string"
+        },
+        "table": {
+          "title": "Table",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_name",
+        "table",
+        "keys"
+      ],
+      "title": "IndexCandidate",
+      "type": "object"
+    },
+    "IndexKey": {
+      "additionalProperties": false,
+      "description": "One index key: a column, or ``function(column)``.",
+      "properties": {
+        "column": {
+          "title": "Column",
+          "type": "string"
+        },
+        "descending": {
+          "default": false,
+          "title": "Descending",
+          "type": "boolean"
+        },
+        "function": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Function"
+        }
+      },
+      "required": [
+        "column",
+        "function",
+        "descending"
+      ],
+      "title": "IndexKey",
+      "type": "object"
+    },
+    "RelationFacts": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/ColumnFacts"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "indexes": {
+          "items": {
+            "$ref": "#/$defs/ExistingIndex"
+          },
+          "title": "Indexes",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "relpages": {
+          "title": "Relpages",
+          "type": "integer"
+        },
+        "reltuples": {
+          "title": "Reltuples",
+          "type": "number"
+        },
+        "schema_name": {
+          "title": "Schema Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_name",
+        "name",
+        "reltuples",
+        "relpages",
+        "columns",
+        "indexes"
+      ],
+      "title": "RelationFacts",
+      "type": "object"
+    },
+    "Suggestion": {
+      "additionalProperties": false,
+      "description": "One piece of advice from a rule or the LLM. An index suggestion holds a candidate, never SQL.",
+      "properties": {
+        "confidence": {
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "index": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IndexCandidate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "enum": [
+            "index",
+            "rewrite",
+            "denormalize",
+            "partition"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "rationale": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "rule_name": {
+          "pattern": "^[a-z][a-z0-9_]{0,47}$",
+          "title": "Rule Name",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "rules",
+            "llm"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "rule_name",
+        "source",
+        "rationale",
+        "confidence",
+        "index"
+      ],
+      "title": "Suggestion",
+      "type": "object"
+    },
+    "SuggestionV1": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "title": "Confidence",
+          "type": "number"
+        },
+        "first_seen": {
+          "format": "date-time",
+          "title": "First Seen",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "index",
+            "rewrite",
+            "denormalize",
+            "partition"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "last_confirmed_at": {
+          "format": "date-time",
+          "title": "Last Confirmed At",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "plan",
+            "traffic"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "rule_name": {
+          "title": "Rule Name",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "rules",
+            "llm"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "sql": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Sql"
+        },
+        "verification": {
+          "$ref": "#/$defs/VerdictV1"
+        }
+      },
+      "required": [
+        "rule_name",
+        "source",
+        "origin",
+        "kind",
+        "sql",
+        "rationale",
+        "confidence",
+        "verification",
+        "first_seen",
+        "last_confirmed_at"
+      ],
+      "title": "SuggestionV1",
+      "type": "object"
+    },
+    "VerdictV1": {
+      "additionalProperties": false,
+      "properties": {
+        "est_cost_after": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Est Cost After"
+        },
+        "est_cost_before": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Est Cost Before"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "extension_missing",
+                "verification_disabled",
+                "planner_did_not_use_index",
+                "cost_reduction_below_margin",
+                "baseline_cost_below_minimum",
+                "low_selectivity",
+                "no_statistics",
+                "verification_failed",
+                "verification_cap"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        },
+        "status": {
+          "enum": [
+            "verified",
+            "unverified",
+            "not_applicable"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "reason",
+        "est_cost_before",
+        "est_cost_after"
+      ],
+      "title": "VerdictV1",
+      "type": "object"
+    }
+  },
+  "title": "slowquery-detective core v1"
+}

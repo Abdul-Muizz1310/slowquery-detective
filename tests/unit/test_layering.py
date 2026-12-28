@@ -27,6 +27,7 @@ PACKAGE = "slowquery_detective"
 # --------------------------------------------------------------------------
 
 ROOT_ALL = [
+    "Detective",
     "InMemoryStoreWriter",
     "LlmConfig",
     "MissingExtraError",
@@ -34,17 +35,21 @@ ROOT_ALL = [
     "QueryDetail",
     "QueryRow",
     "Rule",
+    "RuleContext",
+    "SlowquerySettings",
     "StoreWriter",
     "Suggestion",
     "SuggestionOut",
     "__version__",
     "current_request_id",
+    "default_rules",
     "install",
     "request_scope",
     "trust_current_request",
 ]
 
 CORE_ALL = [
+    "BROWSER_API",
     "CatalogFacts",
     "ColumnFacts",
     "ColumnRef",
@@ -55,6 +60,7 @@ CORE_ALL = [
     "Finding",
     "Fingerprint",
     "FingerprintPath",
+    "FingerprintV1",
     "FunctionFacts",
     "IndexCandidate",
     "IndexKey",
@@ -62,17 +68,26 @@ CORE_ALL = [
     "ParsedQuery",
     "PlanNode",
     "PlanParseError",
+    "PlanV1",
     "Predicate",
     "QueryDetail",
+    "QueryDetailV1",
+    "QueryListV1",
     "QueryRow",
+    "QueryRowV1",
     "RelationFacts",
+    "RequestStatementV1",
+    "RequestTotalsV1",
+    "RequestViewV1",
     "Rule",
     "RuleContext",
     "RuleFailure",
     "RuleResult",
     "RuleSettings",
     "SampleOut",
+    "SampleV1",
     "StatementKind",
+    "StatusV1",
     "Suggestion",
     "SuggestionKind",
     "SuggestionOut",
@@ -83,17 +98,23 @@ CORE_ALL = [
     "VerdictV1",
     "VerificationReason",
     "VerificationStatus",
+    "bundle_value",
     "check_create_index",
+    "core_json_schema",
     "default_rules",
     "fingerprint",
+    "fingerprint_v1",
     "index_name",
+    "json_schema",
     "parse_plan",
     "quote_ident",
     "render_create_index",
     "render_hypothetical_index",
+    "replay_json",
     "run_rules",
     "scrub_expression",
     "scrub_plan",
+    "versions_json",
 ]
 
 # --------------------------------------------------------------------------
@@ -260,8 +281,6 @@ _LAYER: dict[str, int] = {
     "fastapi": L3,
     "llm": L3,
     "testing": L3,
-    # Today's LLM client. Task 14 renames it to ``llm`` and moves httpx to [llm].
-    "llm_explainer": L3,
 }
 
 _THIRD_PARTY: dict[int, set[str]] = {
@@ -273,19 +292,11 @@ _THIRD_PARTY: dict[int, set[str]] = {
 _MODULE_EXTRA: dict[str, set[str]] = {
     "fastapi": {"fastapi", "starlette"},
     "llm": {"httpx"},
-    "llm_explainer": {"httpx"},
 }
 
 # Core modules that import nothing but the standard library (spec 4.5 and the
 # privacy design: the tokenizer is the root of the no-literal promise).
 _STDLIB_ONLY: frozenset[str] = frozenset({"core.sqltext"})
-
-# Violations that exist today because this task moves code and does not edit
-# it. Each names the task that removes it. The test fails when an entry stops
-# being a violation, so the list only shrinks.
-_KNOWN_DEBT: dict[tuple[str, str], str] = {
-    ("fastapi", "httpx"): "T14 moves the keep-alive client into llm.py",
-}
 
 
 def _module_name(path: Path) -> str:
@@ -443,14 +454,7 @@ def _cycles(graph: dict[str, set[str]]) -> list[set[str]]:
 
 def test_API_04_layering_rule_holds() -> None:
     bad, _ = _violations()
-    remaining = {v for v in bad if v not in _KNOWN_DEBT}
-    assert remaining == set(), f"layering violations: {sorted(remaining)}"
-
-
-def test_API_04_known_debt_is_still_debt() -> None:
-    bad, _ = _violations()
-    stale = [entry for entry in _KNOWN_DEBT if entry not in bad]
-    assert stale == [], f"remove from _KNOWN_DEBT, the violation is gone: {stale}"
+    assert not bad, f"layering violations: {sorted(bad)}"
 
 
 def test_API_04_no_first_party_import_cycles() -> None:
@@ -513,7 +517,7 @@ def test_API_22_no_legacy_logger_names_exist_after_import() -> None:
     import slowquery_detective.explain
     import slowquery_detective.fastapi
     import slowquery_detective.hooks
-    import slowquery_detective.llm_explainer
+    import slowquery_detective.llm
     import slowquery_detective.runtime  # noqa: F401
 
     names = [n for n in logging.root.manager.loggerDict if n.startswith("slowquery")]
