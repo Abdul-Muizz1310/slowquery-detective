@@ -184,7 +184,8 @@ def test_PK_16_the_per_module_loop_skips_exactly_the_exemption_list(tmp_path: Pa
     uv = tmp_path / "bin" / "uv"
     uv.parent.mkdir()
     uv.write_text(
-        '#!/bin/sh\necho "$@" >> calls.txt\ncase "$*" in *low.py*|*exempt.py*) exit 1;; esac\n',
+        '#!/bin/sh\necho "$@" >> calls.txt\n'
+        'case "$*" in *low.py*--fail-under=*|*exempt.py*--fail-under=*) exit 1;; esac\n',
         encoding="utf-8",
     )
     uv.chmod(0o755)

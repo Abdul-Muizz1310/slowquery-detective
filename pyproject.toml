@@ -127,3 +127,10 @@ filterwarnings = [
     # Starlette's own notice about its TestClient's HTTP backend; not ours.
     "ignore:Using `httpx` with `starlette.testclient` is deprecated",
 ]
+
+[tool.coverage.run]
+# Modules a later task of the 0.3 plan rewrites and that are below a floor, one
+# per line: "src/slowquery_detective/x.py",  # T9
+# pytest-cov, `coverage report` and the per-module loop in ci.yml read this
+# array. It only shrinks, and every module met every floor when it was added.
+omit = []

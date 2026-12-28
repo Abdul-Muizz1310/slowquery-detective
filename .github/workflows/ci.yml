@@ -19,6 +19,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - run: uv sync --frozen --all-extras
@@ -38,6 +40,8 @@ jobs:
         python-version: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install ${{ matrix.python-version }}
       - run: uv sync --frozen --all-extras --python ${{ matrix.python-version }}
@@ -56,6 +60,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - run: uv sync --frozen --all-extras
@@ -69,7 +75,11 @@ jobs:
       - name: Per-module coverage floor (85 %, branch)
         run: |
           status=0
+          # Files a later task of the 0.3 plan rewrites: the omit array of
+          # [tool.coverage.run] in pyproject.toml. The list only shrinks.
+          exempt=$(python3 -c 'import tomllib; print(*tomllib.load(open("pyproject.toml", "rb"))["tool"]["coverage"]["run"]["omit"], sep="\n")')
           for f in $(find src/slowquery_detective -name '*.py' ! -name '__init__.py' | sort); do
+            if grep -qxF "$f" <<< "$exempt"; then continue; fi
             if ! uv run coverage report --include="$f" --fail-under=85 > /dev/null; then
               uv run coverage report --include="$f"
               echo "::error file=$f::below the 85% per-module branch-coverage floor"
@@ -87,6 +97,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - run: uv sync --resolution lowest-direct --all-extras
@@ -99,6 +111,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - run: uv build
