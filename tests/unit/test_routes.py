@@ -104,6 +104,18 @@ async def test_45_authorize_outcomes(engine: AsyncEngine, hook: Any, status: int
     assert resp.status_code == status
 
 
+async def test_a_hook_that_raises_is_logged_once_a_minute(
+    engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Anyone may call the routes, so a caller decides how often this happens."""
+    app = _app(engine, authorize=_boom)
+    async with _client(app) as c:
+        for _ in range(5):
+            assert (await c.get("/_slowquery/queries")).status_code == 403
+    records = [r for r in caplog.records if r.getMessage().endswith("authorize_failed")]
+    assert [r.error for r in records] == ["RuntimeError"]  # type: ignore[attr-defined]
+
+
 async def test_45_sync_hook_returning_true_is_accepted(engine: AsyncEngine) -> None:
     app = _app(engine, authorize=lambda _r: True)
     async with _client(app) as c:

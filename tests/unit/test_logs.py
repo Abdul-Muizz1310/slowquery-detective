@@ -69,6 +69,53 @@ def test_a_traceback_is_logged_only_when_asked_for(
     assert not without.exc_info
 
 
+class DriverError(Exception):
+    sqlstate = "23514"
+
+
+class WrappedError(Exception):
+    """As SQLAlchemy wraps what a driver raised."""
+
+    def __init__(self, orig: Exception) -> None:
+        super().__init__(f"{orig} [parameters: zqparameter]")
+        self.orig = orig
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_database_error_is_logged_without_its_words(
+    clock: Clock, log: RateLimitedLog, caplog: pytest.LogCaptureFixture, nested: bool
+) -> None:
+    """Postgres quotes the row it refused: DETAIL: Failing row contains (...)."""
+
+    def write() -> None:
+        try:
+            raise WrappedError(DriverError("DETAIL: Failing row contains (zqrow)"))
+        except WrappedError as exc:
+            if nested:
+                raise RuntimeError("the write failed") from exc
+            raise
+
+    try:
+        write()
+    except Exception as exc:
+        log.error("event", exc_info=True)
+        OutageLog(LOGGER, now=clock).failed(exc)
+    assert len(caplog.records) == 2
+    assert "zq" not in caplog.text
+    assert caplog.text.count("DriverError, SQLSTATE 23514") == 2
+    assert caplog.text.count("in write") == 2  # where it happened
+
+
+def test_another_error_keeps_its_words(
+    log: RateLimitedLog, caplog: pytest.LogCaptureFixture
+) -> None:
+    try:
+        raise ConnectionRefusedError("no route to 10.0.0.5")
+    except ConnectionRefusedError:
+        log.error("event", exc_info=True)
+    assert "ConnectionRefusedError: no route to 10.0.0.5" in caplog.text
+
+
 def test_BD_12_64_keys_are_kept_and_the_least_used_goes(
     log: RateLimitedLog, caplog: pytest.LogCaptureFixture
 ) -> None:

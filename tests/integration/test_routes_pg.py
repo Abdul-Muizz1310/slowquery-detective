@@ -95,6 +95,24 @@ async def test_ST_05_a_newer_schema_answers_503_and_the_status_says_so(
     await newer.dispose()
 
 
+async def test_a_row_that_postgres_refuses_is_not_quoted_in_the_log(
+    dsn: str, engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    app, detective = route_checks.host(engine, store_url=dsn)
+    async with route_checks.client(app) as c:
+        conn = await asyncpg.connect(dsn)
+        await conn.execute(
+            "ALTER TABLE slowquery.query_fingerprints ADD CONSTRAINT no_more CHECK (false) NOT VALID"
+        )
+        await conn.close()
+        await c.get("/three", headers={"X-Request-Id": "zqrequest"})
+        await detective.flush()
+    [record] = [r for r in caplog.records if r.getMessage().endswith("store.unavailable")]
+    assert record.exc_info is not None and "23514" in caplog.text
+    for word in ("select ?", "zqrequest", "Failing row"):
+        assert word not in caplog.text, word
+
+
 async def test_ST_20_a_row_of_0_2_has_the_v1_shape(dsn: str, engine: AsyncEngine) -> None:
     app, _ = route_checks.host(engine, store_url=dsn)
     async with route_checks.client(app) as c:
