@@ -155,8 +155,11 @@ def read_create_index(sql: str, *, default_schema: str) -> IndexCandidate:
         node = item.this if isinstance(item, exp.Ordered) else item
         while isinstance(node, exp.Paren):
             node = node.this
-        with quiet_parse():
-            read = column_of(node)
+        try:
+            with quiet_parse():
+                read = column_of(node)
+        except RecursionError:  # casts in casts in casts
+            read = None
         if read is None:
             raise DdlCheckError("an index key is neither a column nor a function of one")
         keys.append((read[0].name, read[1], bool(item.args.get("desc"))))

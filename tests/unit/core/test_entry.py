@@ -268,6 +268,8 @@ def test_replay_without_a_plan_runs_the_traffic_rule() -> None:
         ({"request_calls": ...}, "request_calls"),
         ({"sql": 5}, "sql"),
         ({"sql": None}, "sql"),
+        ({"sql": ""}, "sql"),
+        ({"sql": " \n "}, "sql"),
         ({"plan": {"Plan": {"Node Type": SECRET}}}, "plan"),
         ({"plan": {"Plan": {"Node Type": "Sort", "Total Cost": SECRET}}}, "plan"),
         ({"plan": SECRET}, "plan"),
@@ -308,6 +310,18 @@ def test_SH_10_text_that_is_no_json_object(text: str) -> None:
     result = json.loads(replay_json(text))
     assert (result["ok"], result["error"]["source"]) == (False, None)
     assert SECRET not in result["error"]["message"]
+
+
+def test_SH_10_half_a_character_never_makes_the_answer_unreadable() -> None:
+    """JSON can spell half of a surrogate pair, and UTF-8 cannot."""
+    rest = '"plan": null, "catalog_facts": {}, "request_calls": null'
+    for text, ok in (
+        ('{"\\ud800": 1}', False),
+        ('{"sql": "select 1 as \\"\\ud800\\"", ' + rest + "}", True),
+        ('{"sql": "\\udfff", ' + rest + "}", True),
+    ):
+        answer = replay_json(text)
+        assert json.loads(answer.encode("utf-8"))["ok"] is ok, text
 
 
 @pytest.mark.parametrize("filler", ["x", "é"])

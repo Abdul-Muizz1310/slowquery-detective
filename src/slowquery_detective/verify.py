@@ -250,11 +250,12 @@ class Verifier:
                 suggestion.index, query, catalog, fraction=self.settings.low_cardinality_fraction
             )
         verdict = decide(suggestion, probe, guard=guard, settings=self.settings)
+        # A finding that is checked again has the note of its last check.
+        rationale = suggestion.rationale.removesuffix(_PARTIAL_INDEX_NOTE)
         if verdict.reason == "low_selectivity":
-            rationale = suggestion.rationale[: 1_000 - len(_PARTIAL_INDEX_NOTE)]
-            suggestion = suggestion.model_copy(
-                update={"rationale": rationale + _PARTIAL_INDEX_NOTE}
-            )
+            rationale = rationale[: 1_000 - len(_PARTIAL_INDEX_NOTE)] + _PARTIAL_INDEX_NOTE
+        if rationale != suggestion.rationale:
+            suggestion = suggestion.model_copy(update={"rationale": rationale})
         return Finding(suggestion, verdict)
 
 

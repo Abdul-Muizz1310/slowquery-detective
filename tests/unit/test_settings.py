@@ -101,6 +101,8 @@ def test_API_09_the_environment_sets_a_field(monkeypatch: pytest.MonkeyPatch) ->
     [
         ("SLOWQUERY_THRESHOLD_MS", "zqabc"),
         ("SLOWQUERY_STORE_URL", "mysql://u:zqpass@h/d"),
+        ("SLOWQUERY_STORE_URL", "postgresql://user:zqpass"),
+        ("SLOWQUERY_EXPLAIN_URL", "postgresql://user:zqpass"),
         ("SLOWQUERY_MOUNT_PATH", "zqpath"),
         ("SLOWQUERY_SAMPLE_RATE", "17.25"),
     ],
@@ -114,7 +116,7 @@ def test_API_11_a_bad_variable_is_named_without_its_value(
     shown = str(caught.value) + repr(caught.value)
     assert value not in shown and "zq" not in shown
     assert caught.value.__cause__ is None and caught.value.__suppress_context__
-    if "://" in value:
+    if value.startswith("mysql"):
         assert "'mysql'" in shown  # the scheme says what is wrong
 
 
@@ -124,8 +126,13 @@ def test_API_12_unknown_variables(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("slowquery_sample_rate", "0.5")
     monkeypatch.setenv("SLOWQUERY_LLM_API_KEY", "k")
     monkeypatch.setenv("SLOWQUERY_LLM_MODELL", "m")
+    monkeypatch.setenv("slowquery_retention", "60")
     monkeypatch.setenv("OTHER_THING", "1")
-    assert unknown_variables(LlmConfig) == ["SLOWQUERY_LLM_MODELL", "SLOWQUERY_THRESHHOLD_MS"]
+    assert unknown_variables(LlmConfig) == [
+        "SLOWQUERY_LLM_MODELL",
+        "SLOWQUERY_THRESHHOLD_MS",
+        "slowquery_retention",
+    ]
 
 
 def test_no_dotenv_file_is_ever_read_and_nothing_changes_later() -> None:

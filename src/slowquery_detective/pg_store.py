@@ -212,6 +212,7 @@ def _engine_for(url: str) -> AsyncEngine:
         # The locks need it: after a wait, the next statement must see what the other one wrote.
         isolation_level="READ COMMITTED",
         connect_args=connect_args_for(url),
+        hide_parameters=True,  # an error that is logged must not hold advice or a statement (H4)
     )
 
 

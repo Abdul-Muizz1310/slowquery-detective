@@ -18,6 +18,7 @@ from slowquery_detective.core.schemas import (
     TrustSource,
 )
 from slowquery_detective.explain import OUTCOMES
+from slowquery_detective.logs import RateLimitedLog
 from slowquery_detective.runtime import Runtime
 from slowquery_detective.settings import SlowquerySettings
 from slowquery_detective.store import StoreWriter
@@ -49,6 +50,7 @@ class Detective:
         self._settings = settings
         self._trust: TrustSource = trust
         self._runtime = runtime  # None: SLOWQUERY_ENABLED is false
+        self._log = RateLimitedLog(_LOG)
 
     @property
     def service(self) -> str:
@@ -75,7 +77,7 @@ class Detective:
         try:
             await self._runtime.flush()
         except Exception:
-            _LOG.error("slowquery_detective.detective.flush_failed", exc_info=True)
+            self._log.error("slowquery_detective.detective.flush_failed", exc_info=True)
 
     async def status(self) -> StatusV1:
         """The payload of ``GET {mount}/v1/status``. Reads memory only, never the database."""

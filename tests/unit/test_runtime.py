@@ -388,6 +388,55 @@ async def test_44_stop_during_a_slow_write_keeps_the_data_for_the_final_flush(
     assert [r.calls for r in rows] == [1]
 
 
+async def test_two_flushes_never_write_at_the_same_time(engine: AsyncEngine) -> None:
+    class Watched(InMemoryStoreWriter):
+        inside = most = 0
+
+        async def write_batch(self, service: str, batch: Batch) -> None:
+            self.inside += 1
+            self.most = max(self.most, self.inside)
+            await asyncio.sleep(0.01)
+            await super().write_batch(service, batch)
+            self.inside -= 1
+
+    store = Watched()
+    rt = _direct_runtime(engine, store)
+    flushes = []
+    for _ in range(4):
+        rt.observe(_obs(1.0, rid="R"))
+        flushes.append(asyncio.create_task(rt.flush()))
+        await asyncio.sleep(0.003)
+    await asyncio.gather(*flushes)
+    assert store.most == 1
+    [row] = (await store.request_view("magpie", "R", limit=5)).statements
+    assert row.calls == 4  # each statement once
+
+
+async def test_BD_17_a_preparation_that_always_fails_keeps_nothing(
+    engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A fault of our own must not make the pending data grow (H8)."""
+
+    def broken(*_: object) -> None:
+        raise RuntimeError("zqboom")
+
+    store = CountingStore()
+    rt = _direct_runtime(engine, store)
+    monkeypatch.setattr(rt.buffer, "percentiles", broken)
+    with caplog.at_level(logging.WARNING, logger="slowquery_detective.runtime"):
+        for k in range(50):
+            rt.observe(_obs(1.0, sql=f"SELECT c{k} FROM t", rid="R"))
+            await rt.flush()
+    assert (rt._taken, store.writes) == ([], 0)
+    names = [r.getMessage() for r in caplog.records]
+    assert [n.endswith("runtime.prepare_failed") for n in names].count(True) == 1  # once a minute
+    monkeypatch.undo()
+    rt.observe(_obs(1.0, rid="R"))
+    await rt.flush()
+    [row] = (await store.request_view("magpie", "R", limit=5)).statements
+    assert (row.id, row.calls) == (FP, 1)
+
+
 async def test_44_a_flush_cancelled_before_its_write_keeps_its_batch(
     engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -521,6 +570,24 @@ async def test_ST_19_reads_that_arrive_together_make_one_attempt(engine: AsyncEn
     )
     assert [type(r) for r in results] == [StoreUnavailableError] * 5
     assert len(store.attempts) == 1
+
+
+async def test_53_ST_19_a_stop_tries_the_store_once_more(engine: AsyncEngine) -> None:
+    """Shutdown flushes what is pending (07 case 53), also in the middle of a long wait."""
+    clock = Clock()
+    store = DownAtStart(clock)
+    rt = _direct_runtime(engine, store, now=clock)
+    rt.observe(_obs(1.0, rid="R"))
+    for _ in range(6):
+        await rt.flush()
+        clock.now += 60.0
+    await rt.flush()  # now it waits a minute
+    attempts = len(store.attempts)
+    store.up = True
+    await rt.stop()
+    assert len(store.attempts) == attempts + 1
+    [row] = (await store.request_view("magpie", "R", limit=5)).statements
+    assert row.calls == 1
 
 
 async def test_ST_19_a_new_lifespan_does_not_wait_for_the_old_back_off(

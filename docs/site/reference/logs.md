@@ -79,6 +79,7 @@ These should not happen. Your app is not affected. Please
 | `slowquery_detective.hooks.remove_error_failed` | DEBUG | | As above |
 | `slowquery_detective.tagging.failed` | ERROR | `error` | A request was not tagged |
 | `slowquery_detective.runtime.observe_failed` | ERROR | | An observation was lost |
+| `slowquery_detective.runtime.prepare_failed` | ERROR | | What was recorded since the last write could not be prepared and is lost |
 | `slowquery_detective.runtime.flush_failed` | ERROR | | A write before a read failed |
 | `slowquery_detective.runtime.flush_loop_error` | ERROR | | One round of the write loop failed |
 | `slowquery_detective.runtime.final_flush_failed` | ERROR | | The last write at shutdown failed or took too long |

@@ -39,11 +39,11 @@ import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, TypeVar
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Scope
@@ -104,6 +104,8 @@ TrustRequest = Callable[[Request], bool]
 _T = TypeVar("_T")
 
 _FINGERPRINT_ID: Final = re.compile(r"[0-9a-f]{16}")
+_MAX_BIGINT: Final = 2**63 - 1
+_ALIAS_ROWS: Final = 10_000  # as many rows as the recorder takes between two writes
 
 
 def _filter_digest(query: ListQuery) -> str:
@@ -134,9 +136,44 @@ class _Cursor(BaseModel):
 
     v: Literal[1]
     o: str
-    k: float | str
+    k: int | float | str
     i: Annotated[str, Field(pattern=r"^[0-9a-f]{16}$")]
     f: str
+
+
+def _in_utc(value: datetime) -> datetime:
+    """The same instant in UTC, which is how both stores compare it."""
+    try:
+        return value.astimezone(UTC)
+    except OverflowError:  # an offset takes it out of the years 1 to 9999
+        raise ValueError("the time is out of range") from None
+
+
+_Since = Annotated[AwareDatetime, AfterValidator(_in_utc)]
+
+
+def _key(order: ListOrder, given: int | float | str) -> int | float | datetime:
+    """The sort key of a cursor, as the column of ``order`` can hold it."""
+    if order == "last_seen":
+        if not isinstance(given, str):
+            raise ValueError("the key is not a time")
+        value = datetime.fromisoformat(given)
+        if value.tzinfo is None:
+            raise ValueError("the key has no offset")
+        return _in_utc(value)
+    if isinstance(given, str):
+        raise ValueError("the key is not a number")
+    if order == "calls":
+        if not isinstance(given, int) or not 0 <= given <= _MAX_BIGINT:
+            raise ValueError("the key is not a count")
+        return given
+    try:
+        number = float(given)
+    except OverflowError:
+        raise ValueError("the key is too large") from None
+    if not math.isfinite(number):
+        raise ValueError("the key is not finite")
+    return number
 
 
 def decode_cursor(cursor: str, query: ListQuery) -> PageKey:
@@ -148,18 +185,12 @@ def decode_cursor(cursor: str, query: ListQuery) -> PageKey:
         raise ValueError("the version is not a number")
     if (parsed.o, parsed.f) != (query.order, _filter_digest(query)):
         raise ValueError("the cursor belongs to another list")
-    if query.order != "last_seen":
-        if isinstance(parsed.k, str) or not math.isfinite(parsed.k):
-            raise ValueError("the key is not a number")
-        return PageKey(parsed.k, parsed.i)
-    value = datetime.fromisoformat(parsed.k) if isinstance(parsed.k, str) else None
-    if value is None or value.tzinfo is None:
-        raise ValueError("the key is not a time with an offset")
-    return PageKey(value, parsed.i)
+    return PageKey(_key(query.order, parsed.k), parsed.i)
 
 
 def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter:
     """The routes of one install. Every one of them asks ``authorize`` first."""
+    log = RateLimitedLog(_LOG)
 
     async def _authorized(request: Request) -> None:
         if authorize is None:
@@ -172,7 +203,7 @@ def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter
             raise
         except Exception as exc:
             # Class only: a verifier's message may quote the credential.
-            _LOG.warning(
+            log.warning(
                 "slowquery_detective.router.authorize_failed", extra={"error": type(exc).__name__}
             )
             raise HTTPException(status_code=403, detail="forbidden") from None
@@ -204,7 +235,7 @@ def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter
     @router.get("/v1/queries", response_model=QueryListV1, dependencies=reads)
     async def v1_queries(
         order: Annotated[ListOrder, Query()] = "total_ms",
-        since: Annotated[AwareDatetime | None, Query()] = None,
+        since: Annotated[_Since | None, Query()] = None,
         min_max_ms: Annotated[float | None, Query(ge=0.0, allow_inf_nan=False)] = None,
         has_suggestion: Annotated[bool | None, Query()] = None,
         has_plan: Annotated[bool | None, Query()] = None,
@@ -266,7 +297,7 @@ def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter
     @router.get("/queries", response_model=list[QueryRow], dependencies=reads)
     async def list_queries(
         request_id: Annotated[str | None, Query(pattern=REQUEST_ID_PATTERN)] = None,
-        since: Annotated[AwareDatetime | None, Query()] = None,
+        since: Annotated[_Since | None, Query()] = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 50,
     ) -> list[QueryRow]:
         runtime = _runtime()
@@ -275,7 +306,8 @@ def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter
             query = ListQuery(since=since, limit=limit)
             page = await _answer(runtime.read(lambda s: s.list_queries(service, query)))
             return [legacy_row(row) for row in page.items]
-        view = await _answer(runtime.request_view(request_id))
+        # 0.2 ordered the whole request and then cut it.
+        view = await _answer(runtime.request_view(request_id, limit=_ALIAS_ROWS))
         rows = [
             legacy_request_row(s) for s in view.statements if since is None or s.last_seen >= since
         ]
@@ -403,8 +435,11 @@ class _Claim:
     service: str
 
 
-def _claim(engine: AsyncEngine, app: FastAPI, service: str) -> None:
-    """One engine, one app: a second app's statements would be stored under the first's service."""
+def _claim(engine: AsyncEngine, app: FastAPI, service: str) -> bool:
+    """One engine, one app: a second app's statements would be stored under the first's service.
+
+    True when the claim is new.
+    """
     target = engine.sync_engine
     claim: _Claim | None = getattr(target, _CLAIM_ATTR, None)
     if claim is None:
@@ -414,6 +449,7 @@ def _claim(engine: AsyncEngine, app: FastAPI, service: str) -> None:
             f"engine already belongs to the app installed as service {claim.service!r}; "
             "give each app an engine of its own"
         )
+    return claim is None
 
 
 def _model_fallback(config: LlmConfig | None) -> ModelFallback:
@@ -518,15 +554,20 @@ def install(
         return installed
     if app.middleware_stack is not None:
         raise RuntimeError("install() must run before the app serves its first request")
-    _claim(engine, app, service)
+    claimed = _claim(engine, app, service)
 
     if unknown := unknown_variables(LlmConfig):
         _LOG.warning("slowquery_detective.settings.unknown_variables", extra={"names": unknown})
-    runtime = (
-        _wire(app, engine, service, effective, store, chosen_rules, model, trust_request)
-        if effective.enabled
-        else None
-    )
+    try:
+        runtime = (
+            _wire(app, engine, service, effective, store, chosen_rules, model, trust_request)
+            if effective.enabled
+            else None
+        )
+    except Exception:  # a driver that is not installed
+        if claimed:
+            delattr(engine.sync_engine, _CLAIM_ATTR)
+        raise
     detective = Detective(
         service=service,
         settings=effective,

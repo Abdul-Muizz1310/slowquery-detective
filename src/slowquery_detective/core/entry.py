@@ -97,7 +97,10 @@ def _replay(text: str) -> dict[str, JsonValue]:
     if calls is not None and (isinstance(calls, bool) or not isinstance(calls, int) or calls < 0):
         raise _InputError("request_calls must be a whole number or null", "request_calls")
     plan, catalog = _plan(given["plan"]), _facts(given["catalog_facts"])
-    fp = fingerprint(sql)
+    try:
+        fp = fingerprint(sql)
+    except ValueError:
+        raise _InputError("sql holds no statement", "sql") from None
     result = run_rules(
         RuleContext(
             fingerprint_id=fp.id,
@@ -123,6 +126,12 @@ def _envelope(fields: dict[str, JsonValue], error: dict[str, JsonValue] | None =
     return canonical_json({"api": BROWSER_API, "ok": error is None, "error": error, **fields})
 
 
+def _failure(message: str, source: str | None) -> str:
+    return _envelope(
+        {"fingerprint": None, "rule_findings": None}, {"message": message, "source": source}
+    )
+
+
 def replay_json(text: str) -> str:
     """Run the rules on ``{sql, plan, catalog_facts, request_calls}``, as a bundle records them.
 
@@ -137,9 +146,9 @@ def replay_json(text: str) -> str:
         message, source = f"internal error: {exc}", None
     except Exception as exc:
         message, source = f"internal error: {type(exc).__name__}", None
-    return _envelope(
-        {"fingerprint": None, "rule_findings": None}, {"message": message, "source": source}
-    )
+    # An unknown key can hold half of a surrogate pair, which JSON can spell and UTF-8 cannot.
+    readable = None if source is None else source.encode("utf-8", "replace").decode("utf-8")
+    return _failure(message, readable)
 
 
 def _version(name: str) -> str:

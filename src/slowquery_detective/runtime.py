@@ -8,8 +8,9 @@ flush that wrote something, so an idle service never wakes its database.
 
 If the store cannot start or write (database asleep or unreachable), the runtime
 keeps serving the host and holds pending data, bounded by :func:`merge_batches`.
-It tries again on a flush that has data or on a read, at most once per step of
-the back-off, and logs the outage as :class:`~slowquery_detective.logs.OutageLog`
+A start is tried again on a flush that has data or on a read, at most once per
+step of the back-off, and once more at shutdown. A write is tried again by the
+next flush. The outage is logged as :class:`~slowquery_detective.logs.OutageLog`
 says (spec 08, section 13.3).
 
 Internal: not part of the public API.
@@ -204,6 +205,7 @@ class Runtime:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        self._backoff.reset()  # the last chance to write what is pending
         await self._step(
             "slowquery_detective.runtime.final_flush_failed",
             lambda: asyncio.wait_for(self.flush(), timeout=FINAL_FLUSH_TIMEOUT_S),
@@ -361,9 +363,14 @@ class Runtime:
         if not taken.is_empty():
             self._taken.append(taken)
         if self._taken:
-            self._pending, findings = await asyncio.to_thread(
-                self._prepare, self._pending, tuple(self._taken), now
-            )
+            findings: dict[str, tuple[Finding, ...]] = {}
+            try:
+                self._pending, findings = await asyncio.to_thread(
+                    self._prepare, self._pending, tuple(self._taken), now
+                )
+            except Exception:
+                # A fault of our own. Kept, this data would fail and grow with every flush.
+                self._log.error("slowquery_detective.runtime.prepare_failed", exc_info=True)
             self._taken.clear()
             for fingerprint_id, found in findings.items():
                 if fingerprint_id in self._pending.fingerprints:  # so it has the same bound
