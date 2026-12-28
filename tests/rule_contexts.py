@@ -28,8 +28,10 @@ def node(node_type: str = "Seq Scan", *plans: PlanNode, **fields: Any) -> PlanNo
 
 
 def scan(table: str, *, schema: str = "s", alias: str | None = None, **fields: Any) -> PlanNode:
-    """A filtered seq scan that keeps 10 rows."""
-    values: dict[str, Any] = {"filter": "(x = $1)"} | fields
+    """A filtered seq scan that keeps 10 rows. By default it applies a predicate on every column."""
+    names = ["a", "b", "c", "d", "r", "x", "y", "id", "up", "email", "ghost"]
+    applied = " AND ".join(f"({alias or table}.{name} = $1)" for name in names)
+    values: dict[str, Any] = {"filter": f"({applied})"} | fields
     return node(schema_name=schema, relation_name=table, alias=alias or table, **values)
 
 

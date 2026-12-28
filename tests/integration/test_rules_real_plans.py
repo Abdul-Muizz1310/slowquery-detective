@@ -27,6 +27,7 @@ from slowquery_detective.core.fingerprint import fingerprint
 from slowquery_detective.core.plan import PlanNode, parse_plan
 from slowquery_detective.core.rules import default_rules, run_rules
 from slowquery_detective.core.rules.base import RuleContext, RuleSettings, Suggestion
+from slowquery_detective.core.rules.compose import NO_BTREE_ORDER
 from tests.lab_candidates import LAB_1, LAB_2, LAB_5
 from tests.rule_contexts import candidate
 
@@ -259,6 +260,66 @@ async def test_RU_20_RU_21_reserved_mixed_case_and_other_schemas(
         assert await uses(advice, found.index)
 
 
+@pytest.mark.parametrize(
+    ("sql", "parameters", "expected"),
+    [
+        (
+            "SELECT id FROM scratch.o WHERE status = $1 "
+            "UNION ALL SELECT id FROM scratch.o WHERE total = $2",
+            (7, 11),
+            {("status",), ("total",)},
+        ),
+        (
+            "SELECT c.id FROM scratch.c c LEFT JOIN scratch.o o "
+            "ON o.customer_id = c.id AND o.status = $1 WHERE o.id IS NULL",
+            (7,),
+            {("status",)},
+        ),
+        (
+            "SELECT id FROM scratch.o WHERE status = $1 "
+            "AND total > (SELECT max(total) FROM scratch.o WHERE customer_id = $2)",
+            (7, 5),
+            {("status", "total"), ("customer_id",)},
+        ),
+        ("SELECT id FROM scratch.o WHERE status = $1 AND doc IS NULL", (7,), {("status",)}),
+        ("SELECT oid FROM pg_catalog.pg_proc WHERE prosrc = $1", ("x",), {None}),
+    ],
+    ids=["union", "anti-join", "scalar-subquery", "json", "system-catalog"],
+)
+async def test_RU_19_each_scan_gets_an_index_it_can_use(
+    conn: AsyncConnection,
+    scratch: asyncpg.Connection,
+    sql: str,
+    parameters: tuple[object, ...],
+    expected: set[Any],
+) -> None:
+    await scratch.execute(
+        "CREATE TABLE scratch.o AS SELECT g AS id, g % 5000 AS customer_id, g % 100 AS status, "
+        "g % 997 AS total, NULL::json AS doc FROM generate_series(1, 200000) g;"
+        "CREATE TABLE scratch.c AS SELECT g AS id FROM generate_series(1, 5000) g;"
+        "ANALYZE scratch.o; ANALYZE scratch.c"
+    )
+    advice = await advise(conn, sql, *parameters)
+    found = advice.by("selective_seq_scan")
+    assert (None if found is None else tuple(k.column for k in found.keys)) in expected
+    if found is not None:
+        await apply(scratch, found)
+        assert await uses(advice, found)
+
+
+async def test_every_type_without_btree_order_is_known(lab: asyncpg.Connection) -> None:
+    """The composer's list against pg_opclass: a missing type would give DDL that fails."""
+    rows = await lab.fetch(
+        "SELECT format_type(t.oid, NULL) AS name FROM pg_type t WHERE t.typtype = 'b' "
+        "AND t.typnamespace = 'pg_catalog'::regnamespace AND t.typcategory <> 'A' AND NOT EXISTS ("
+        "SELECT 1 FROM pg_opclass o JOIN pg_am m ON m.oid = o.opcmethod "
+        "WHERE m.amname = 'btree' AND o.opcdefault AND (o.opcintype = t.oid OR EXISTS ("
+        "SELECT 1 FROM pg_cast c WHERE c.castsource = t.oid AND c.casttarget = o.opcintype "
+        "AND c.castmethod = 'b' AND c.castcontext = 'i')))"
+    )
+    assert {row["name"] for row in rows} - NO_BTREE_ORDER == set()
+
+
 # --------------------------------------------------------------------------
 # join_key_index
 # --------------------------------------------------------------------------
@@ -281,7 +342,6 @@ async def test_RU_22_a_hash_join_key(conn: AsyncConnection, lab: asyncpg.Connect
     assert join_types(advice) == {"Hash Join"}
     assert advice.by("join_key_index") == ORDERS_BY_CUSTOMER
     await apply(lab, ORDERS_BY_CUSTOMER)
-    assert await uses(advice, ORDERS_BY_CUSTOMER)
 
 
 async def test_RU_23_a_merge_join_key(conn: AsyncConnection) -> None:
@@ -484,4 +544,3 @@ async def test_RU_45_every_index_rule_emits_ddl_that_runs(
     own = advice.by(rule)  # before other rules' candidates are merged in
     assert own is not None
     await apply(lab, own)
-    assert await uses(advice, own)

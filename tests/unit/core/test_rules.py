@@ -197,11 +197,29 @@ def test_RU_09_index_definitions_compare_without_casts_and_quotes(text: str, key
     assert indexes(run(Fixed("r", suggestion("r", candidate("t", key))), ctx=ctx)) == []
 
 
-@pytest.mark.parametrize("text", ["(a || 'x'::text)", "lower(a, b)", "a + 1", "upper(a)", "aa"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "(a::date)",
+        "a::text",
+        "((a)::text)",
+        "(a || 'x'::text)",
+        "lower(a, b)",
+        "a + 1",
+        "upper(a)",
+        "aa",
+    ],
+)
 def test_RU_09_another_expression_covers_nothing(text: str) -> None:
     ctx = context("SELECT 1", node(), relation("t", index(text)))
     for which in (candidate("t", "a"), candidate("t", "lower(a)")):
         assert indexes(run(Fixed("r", suggestion("r", which)), ctx=ctx)) == [which]
+
+
+@pytest.mark.parametrize("schema", ["pg_catalog", "information_schema", "pg_toast", "pg_temp_3"])
+def test_RU_09_a_system_schema_gets_no_index(schema: str) -> None:
+    which = candidate("t", "a", schema=schema)
+    assert indexes(run(Fixed("r", suggestion("r", which)))) == []
 
 
 # --------------------------------------------------------------------------
@@ -282,6 +300,41 @@ def test_RU_19_a_sort_over_two_tables_gives_no_sort_key() -> None:
         relation("u", o=None),
     )
     assert seq(ctx) == candidate("t", "a")
+
+
+@pytest.mark.parametrize(
+    ("filter_text", "keys"),
+    [
+        ("(t.a = $1)", ["a"]),
+        ("((t.a = $1) AND (t.r > $2))", ["a", "r"]),
+        ('(t."b" = $1)', ["b"]),
+        ("((other.b = 1) AND (t.a = $1))", ["a"]),
+        ("(a = $1)", ["a"]),
+        ("((NOT (hashed SubPlan 1)) AND (t.a = $1))", ["a"]),  # sqlglot cannot parse it
+    ],
+)
+def test_RU_19_only_what_the_scan_applies_becomes_a_key(filter_text: str, keys: list[str]) -> None:
+    """The statement holds all three predicates, for this table, in scopes of their own."""
+    sql = "SELECT x FROM s.t WHERE a = 1 UNION ALL SELECT x FROM s.t WHERE b = 2 AND r > 3"
+    facts = relation("t", a=5, b=50, r=None)
+    assert seq(context(sql, scan("t", filter=filter_text), facts)) == candidate("t", *keys)
+
+
+@pytest.mark.parametrize("kind", ["json", "xml", "point", "json[]", "polygon"])
+def test_RU_19_a_type_without_btree_order_is_no_key(kind: str) -> None:
+    plan = scan("t", filter="((t.a = $1) AND (t.d IS NULL))")
+    facts = relation("t", a=5, d=(kind, None))
+    assert seq(context("SELECT 1 FROM s.t WHERE a = 1 AND d IS NULL", plan, facts)) == candidate(
+        "t", "a"
+    )
+    alone = scan("t", filter="(t.d IS NULL)")
+    assert seq(context("SELECT 1 FROM s.t WHERE d IS NULL", alone, facts)) is None
+
+
+def test_selective_seq_scan_needs_more_than_a_sort_key() -> None:
+    facts = relation("t", a=5, o=None)
+    ctx = context("SELECT x FROM s.t WHERE a <> 1 ORDER BY o LIMIT 5", scan("t"), facts)
+    assert seq(ctx) is None
 
 
 def test_RU_17_a_parallel_scan_counts_every_process() -> None:
