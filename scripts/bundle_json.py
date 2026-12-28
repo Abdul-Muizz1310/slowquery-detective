@@ -972,23 +972,61 @@ _SECRET_NAME_RE: Final = re.compile(
 )
 
 
+# A URL's credentials inside one string: no user name, or a password that is not encoded.
+_CREDENTIALS_RE: Final = re.compile(
+    r"[a-z][a-z0-9+.-]*://(?!user:pass(?:word)?@)[^\s/:@]*:[^\s@]+@"
+)
+
+
+def _strings_of(value: Any) -> Iterator[str]:
+    """Every key and string of a JSON value, as a reader sees them."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _strings_of(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings_of(item)
+
+
+def _read(text: str) -> list[str]:
+    try:
+        return list(_strings_of(json.loads(text)))
+    except ValueError:
+        return [text]  # not JSON: the text is what a reader sees
+
+
 def scan(text: str, env: Mapping[str, str]) -> None:
     """P-14: look for secrets, machine paths and the canary in what is about to be published.
+
+    The contract's patterns run over the file's text. Everything runs over each string in it too,
+    since JSON writes a quote, a backslash or a line end in another way than the secret has it.
 
     Raises:
         BundleError: with the number of the pattern, never with what matched.
     """
-    canary = env.get(CANARY_VARIABLE)
+    canary = env.get(CANARY_VARIABLE, "").strip()
     if not canary:
         raise BundleError("P-14", f"{CANARY_VARIABLE} is not set")
+    strings = _read(text)
+    parts = [text, *strings]
+
+    def holds(value: str) -> bool:
+        return any(value in part for part in parts)
+
     for name, pattern in _PATTERNS.items():
-        if pattern.search(text):
+        if any(pattern.search(part) for part in parts):
             raise BundleError("P-14", name)
-    places = [env.get(name, "") for name in _PLACES] + [str(Path.cwd())]
-    if any(len(place) > 1 and place in text for place in places):
+    if any(_CREDENTIALS_RE.search(part) for part in strings):
+        raise BundleError("P-14", "S-1")
+    places = [env.get(name, "").strip() for name in _PLACES] + [str(Path.cwd())]
+    if any(len(place) > 1 and holds(place) for place in places):
         raise BundleError("P-14", "S-5")
-    if canary in text:
+    if holds(canary):
         raise BundleError("P-14", "S-7")
     for name, value in env.items():
-        if _SECRET_NAME_RE.search(name) and len(value) >= 8 and value in text:
+        secret = value.strip()
+        if _SECRET_NAME_RE.search(name) and len(secret) >= 8 and holds(secret):
             raise BundleError("P-14", "S-6")
