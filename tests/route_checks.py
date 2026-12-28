@@ -81,8 +81,8 @@ async def fill(detective: Detective) -> None:
         for k, fid in enumerate(IDS)
     }
     requests = {("R", fid): _request(first=T0 + k * SECOND) for k, fid in enumerate(IDS[:3])}
-    requests[("R", IDS[1])] = _request(first=T0, calls=12)  # a select, so an N+1
-    requests[("R", IDS[2])] = _request(first=T0, calls=12)  # an update
+    requests[("R", IDS[1])] = _request(first=T0, calls=12, total=3.0)  # a select, so an N+1
+    requests[("R", IDS[2])] = _request(first=T0, calls=12, total=5.0)  # an update
     samples = tuple(SlowSample(IDS[0], 100.0 + k, "R", T0.timestamp() + k) for k in range(25))
     await store.write_batch("one", Batch(fingerprints=rows, requests=requests, samples=samples))
     await store.write_batch("other", Batch(fingerprints=rows))
@@ -167,6 +167,8 @@ async def check_the_list(c: httpx.AsyncClient) -> None:
         (same, altered(k=5)),
         (same, altered(k="yesterday")),
         (same, altered(k="2026-01-02T03:04:05")),  # no offset
+        (same, altered(k="0001-01-01T00:00:00+14:00")),  # before the first UTC time there is
+        (same, altered(k="9999-12-31T23:59:59-14:00")),
         (same, altered(i="../x")),
         (same, altered(i=5)),
         (same, altered(f="0" * 16)),
@@ -176,6 +178,17 @@ async def check_the_list(c: httpx.AsyncClient) -> None:
         ({"order": "last_seen"}, cursor),  # another filter
         ({"order": "calls", "min_max_ms": 0.1}, cursor),  # another order
     ]
+    for order, keys in (
+        ("calls", (1.5, 1e19, 2**63, -(2**63) - 1, -1e300, "5", True, None)),
+        ("total_ms", (10**400, "5", True, None)),
+    ):
+        end = (await v1(c, QueryListV1, "/queries", limit=3, order=order)).next_cursor
+        assert end is not None
+        decoded = json.loads(base64.urlsafe_b64decode(end + "=" * (-len(end) % 4)))
+        assert (
+            await c.get(f"{MOUNT}/v1/queries", params={"order": order, "cursor": end})
+        ).is_success
+        bad += [({"order": order}, altered(k=key)) for key in keys]
     for params, value in bad:
         answer = await c.get(f"{MOUNT}/v1/queries", params=params | {"cursor": value})
         assert (answer.status_code, answer.json()) == (422, {"detail": "invalid cursor"}), value
@@ -187,6 +200,8 @@ async def check_the_list(c: httpx.AsyncClient) -> None:
         {"min_max_ms": -1},
         {"min_max_ms": "nan"},
         {"since": "2026-01-02T03:04:05"},
+        {"since": "0001-01-01T00:00:00+14:00"},
+        {"since": "9999-12-31T23:59:59-14:00"},
         {"cursor": "a" * 513},
     ):
         answer = await c.get(f"{MOUNT}/v1/queries", params=params)
@@ -278,15 +293,27 @@ async def check_the_aliases(c: httpx.AsyncClient) -> None:
     ]
     mine = (await c.get(f"{MOUNT}/queries", params={"request_id": "R"})).json()
     assert [(r["id"], r["call_count"]) for r in mine] == [
-        (IDS[0], 1),
-        (IDS[1], 12),
         (IDS[2], 12),
-    ]
+        (IDS[1], 12),
+        (IDS[0], 1),
+    ]  # the slowest first, as 0.2 had it
     later = {"request_id": "R", "since": (T0 + SECOND).isoformat()}
     assert (await c.get(f"{MOUNT}/queries", params=later)).json() == []
     for params in ({"limit": 0}, {"limit": 501}, {"since": "x"}, {"request_id": "a b"}):
         assert (await c.get(f"{MOUNT}/queries", params=params)).status_code == 422, params
     assert (await c.get(f"{MOUNT}/queries/{'f' * 16}")).status_code == 404
+
+
+async def check_a_long_request(c: httpx.AsyncClient, detective: Detective) -> None:
+    """API-17: the 0.2 route orders the whole request, not the 500 rows that v1 shows."""
+    assert detective.store is not None
+    ids = [f"{k:016x}" for k in range(600)]
+    rows = {("LONG", fid): _request(first=T0 + k * SECOND) for k, fid in enumerate(ids)}
+    rows[("LONG", ids[-1])] = _request(first=T0 + 600 * SECOND, total=9999.0)
+    batch = Batch(fingerprints=dict.fromkeys(ids, _fingerprint()), requests=rows)
+    await detective.store.write_batch("one", batch)
+    first = await c.get(f"{MOUNT}/queries", params={"request_id": "LONG", "limit": 1})
+    assert [(row["id"], row["total_ms"]) for row in first.json()] == [(ids[-1], 9999.0)]
 
 
 async def check_read_after_write(c: httpx.AsyncClient) -> None:

@@ -268,6 +268,8 @@ def test_replay_without_a_plan_runs_the_traffic_rule() -> None:
         ({"request_calls": ...}, "request_calls"),
         ({"sql": 5}, "sql"),
         ({"sql": None}, "sql"),
+        ({"sql": ""}, "sql"),
+        ({"sql": " \n "}, "sql"),
         ({"plan": {"Plan": {"Node Type": SECRET}}}, "plan"),
         ({"plan": {"Plan": {"Node Type": "Sort", "Total Cost": SECRET}}}, "plan"),
         ({"plan": SECRET}, "plan"),
@@ -308,6 +310,21 @@ def test_SH_10_text_that_is_no_json_object(text: str) -> None:
     result = json.loads(replay_json(text))
     assert (result["ok"], result["error"]["source"]) == (False, None)
     assert SECRET not in result["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"\\ud800": 1}',
+        '{"sql": "select 1 as \\"\\ud800\\"", "plan": null, "catalog_facts": {}, "request_calls": null}',
+        '{"sql": "\\udfff", "plan": null, "catalog_facts": {}, "request_calls": null}',
+    ],
+)
+def test_SH_10_half_a_character_is_an_error_and_the_answer_is_utf_8(text: str) -> None:
+    answer = replay_json(text)
+    answer.encode("utf-8")
+    result = json.loads(answer)
+    assert (result["ok"], result["fingerprint"], result["rule_findings"]) == (False, None, None)
 
 
 @pytest.mark.parametrize("filler", ["x", "é"])

@@ -133,12 +133,12 @@ def test_01_API_07_API_21_invalid_arguments_are_rejected(
     install(app, engine, service="ok")
 
 
-@pytest.mark.parametrize("url", ["mysql://u:zqpass@h/db", "zqpass"])
+@pytest.mark.parametrize("url", ["mysql://u:zqpass@h/db", "zqpass", "postgresql://u:zqpass"])
 def test_API_07_a_rejected_store_url_is_not_repeated(engine: AsyncEngine, url: str) -> None:
     with pytest.raises(ValueError) as caught:
         install(FastAPI(), engine, service="x", store_url=url)
     assert "zqpass" not in str(caught.value) + repr(caught.value)
-    assert "scheme" in str(caught.value)
+    assert "store_url" in str(caught.value)
 
 
 def test_API_11_a_bad_variable_stops_the_install(
@@ -586,6 +586,15 @@ async def test_API_31_an_engine_belongs_to_the_first_app(a_enabled: bool) -> Non
     hooks_mod.detach(engine)
 
 
+def test_API_31_a_failed_install_leaves_the_engine_free(engine: AsyncEngine) -> None:
+    """The driver of this URL is not installed, which shows after the arguments were checked."""
+    app = FastAPI()
+    with pytest.raises(ModuleNotFoundError, match="psycopg"):
+        install(app, engine, service="a", store_url="postgresql+psycopg://u:p@h/db")
+    assert not hasattr(app.state, "slowquery") and app.user_middleware == []
+    install(FastAPI(), engine, service="b")
+
+
 # ---------------------------------------------------------------------------
 # Case 5 — install after start
 # ---------------------------------------------------------------------------
@@ -601,8 +610,10 @@ async def test_05_install_after_the_app_started_raises(engine: AsyncEngine) -> N
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
         assert (await client.get("/ping")).status_code == 200
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="before the app serves"):
         install(app, engine, service="paper-trail")
+    install(FastAPI(), engine, service="other")  # the engine is still free
+    hooks_mod.detach(engine)
     assert not getattr(app.state, "slowquery_installed", False)
     assert not getattr(engine.sync_engine, "_slowquery_attached", False)
 

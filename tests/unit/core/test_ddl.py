@@ -202,3 +202,9 @@ def test_read_create_index_reduces_foreign_ddl(sql: str, expected: IndexCandidat
 def test_read_create_index_rejects_every_other_form(sql: str) -> None:
     with pytest.raises(DdlCheckError):
         read_create_index(sql, default_schema="public")
+
+
+def test_read_create_index_rejects_a_key_nested_too_deep() -> None:
+    deep = "email" + "::text" * 1_000
+    with pytest.raises(DdlCheckError):
+        read_create_index(f"CREATE INDEX ON lab.customers (lower({deep}))", default_schema="lab")

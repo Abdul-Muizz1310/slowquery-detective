@@ -45,6 +45,7 @@ async def test_API_13_to_API_15_API_17_API_27_on_postgres(dsn: str, engine: Asyn
         await route_checks.fill(detective)
         for check in route_checks.CHECKS:
             await check(c)
+        await route_checks.check_a_long_request(c, detective)
 
 
 async def test_API_29_another_process_sees_it_within_the_bound(dsn: str) -> None:

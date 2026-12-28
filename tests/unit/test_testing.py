@@ -11,9 +11,10 @@ from typing import cast
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from slowquery_detective import SlowquerySettings, testing
+from slowquery_detective import Detective, SlowquerySettings, testing
 from slowquery_detective.core.fingerprint import fingerprint
 from slowquery_detective.core.schemas import RequestViewV1
+from slowquery_detective.explain import ExplainWorker
 from slowquery_detective.hooks import Observation
 from tests import route_checks
 from tests.unit.test_explain_worker import FakeEngine
@@ -67,6 +68,50 @@ async def test_API_26_drain_waits_for_every_job(engine: AsyncEngine, started: bo
             await slow_statements()
     else:
         await slow_statements()
+
+
+def _worker(detective: Detective, *, delay: float) -> ExplainWorker:
+    """The worker, with a server that takes ``delay`` for each job."""
+    assert detective._runtime is not None
+    worker = detective._runtime.worker
+    fake = FakeEngine(delay=delay)
+    worker._engine_factory = lambda *_: cast(AsyncEngine, fake)
+    return worker
+
+
+def _three_slow_statements(detective: Detective) -> None:
+    runtime = detective._runtime
+    assert runtime is not None
+    for name in ("a", "b", "c"):
+        sql = f"SELECT {name} FROM orders WHERE x = $1"
+        runtime.observe(Observation(fingerprint(sql), 500.0, sql, (1,), False, "R"))
+
+
+async def test_drain_ends_when_the_worker_stops(engine: AsyncEngine) -> None:
+    """The jobs that are left go with the app; nobody would ever finish them."""
+    app, detective = route_checks.host(engine)
+    worker = _worker(detective, delay=0.2)
+    async with app.router.lifespan_context(app):
+        _three_slow_statements(detective)
+        draining = asyncio.create_task(testing.drain(detective))
+        await asyncio.sleep(0.05)
+        await worker.stop()
+        async with asyncio.timeout(1.0):
+            await draining
+
+
+async def test_two_drains_both_wait_for_the_running_job(engine: AsyncEngine) -> None:
+    _, detective = route_checks.host(engine)
+    worker = _worker(detective, delay=0.02)
+    _three_slow_statements(detective)
+    done: list[int] = []
+
+    async def one() -> None:
+        await testing.drain(detective)
+        done.append(worker.outcomes["ok"])
+
+    await asyncio.gather(one(), one())
+    assert done == [3, 3]
 
 
 async def test_drain_can_leave_explain_out(engine: AsyncEngine) -> None:

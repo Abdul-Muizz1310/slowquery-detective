@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import InMemoryStoreWriter, install
-from slowquery_detective.core.schemas import RequestViewV1, StatusV1, json_schema
+from slowquery_detective.core.schemas import QueryListV1, RequestViewV1, StatusV1, json_schema
 from slowquery_detective.core.verdict import Finding, Verdict
 from slowquery_detective.recorder import Batch
 from slowquery_detective.store import ListQuery
@@ -532,6 +532,28 @@ async def test_API_13_to_API_15_API_17_API_27_on_the_memory_store(
     async with route_checks.client(app) as c:
         await route_checks.fill(detective)
         await check(c)
+
+
+async def test_API_17_a_long_request_on_the_memory_store(sqlite: AsyncEngine) -> None:
+    app, detective = route_checks.host(sqlite)
+    async with route_checks.client(app) as c:
+        await route_checks.check_a_long_request(c, detective)
+
+
+async def test_a_read_answers_when_its_flush_fails(
+    sqlite: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """15.1: a flush failure does not fail the read."""
+
+    async def boom() -> None:
+        raise RuntimeError("zqboom")
+
+    app, detective = route_checks.host(sqlite)
+    async with route_checks.client(app) as c:
+        await route_checks.fill(detective)
+        monkeypatch.setattr(detective._runtime, "flush", boom)
+        assert len((await route_checks.v1(c, QueryListV1, "/queries")).items) == 7
+        monkeypatch.undo()
 
 
 async def test_a_float_sort_key_survives_the_cursor(sqlite: AsyncEngine) -> None:

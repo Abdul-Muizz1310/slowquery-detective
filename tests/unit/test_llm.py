@@ -78,6 +78,14 @@ def facts(*indexes: ExistingIndex) -> CatalogFacts:
                 ),
                 indexes=indexes,
             ),
+            RelationFacts(  # in the catalog, and not in the statement
+                schema_name="lab",
+                name="orders",
+                reltuples=500_000,
+                relpages=4_167,
+                columns=(ColumnFacts(name="email", type="text", n_distinct=-1),),
+                indexes=(),
+            ),
         ),
         functions=(
             FunctionFacts(name="lower", arg_type="text", volatility="immutable"),
@@ -327,6 +335,26 @@ async def test_an_unqualified_table_is_the_one_of_the_query(provider: respx.Rout
     provider.mock(return_value=reply(suggestion="CREATE INDEX ix ON customers (email)"))
     [found] = await Bench().run()
     assert found.sql is not None and '"lab"."customers"' in found.sql
+
+
+@pytest.mark.parametrize(("length", "kept"), [(2_000, 1), (2_001, 0)])
+async def test_LLM_05_an_index_text_has_a_limit(
+    provider: respx.Route, length: int, kept: int
+) -> None:
+    """Reading it is CPU work on the event loop (H3): 2.4 MB took 13 seconds."""
+    provider.mock(
+        return_value=reply(suggestion="CREATE INDEX ix ON lab.customers (email)".ljust(length))
+    )
+    bench = Bench()
+    assert len(await bench.run()) == kept
+    assert bench.model.discarded == 1 - kept
+
+
+async def test_a_nul_in_a_reply_is_dropped(provider: respx.Route) -> None:
+    """Postgres refuses it in text, and the whole write with it."""
+    provider.mock(return_value=reply(diagnosis="a scan\x00 of the table"))
+    [found] = await Bench().run()
+    assert found.rationale == "a scan of the table"
 
 
 async def test_an_index_that_exists_is_not_suggested(provider: respx.Route) -> None:
