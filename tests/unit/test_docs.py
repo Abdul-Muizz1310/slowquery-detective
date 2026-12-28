@@ -209,7 +209,7 @@ def test_every_fence_names_its_language() -> None:
 # SHA-256 of hosts that must never be used again. The names stay out of this public repo.
 NEVER_USE = frozenset(
     line.split()[0]
-    for line in (ROOT / "tests" / "fixtures" / "never-use-hosts.sha256").read_text().splitlines()
+    for line in (ROOT / "scripts" / "never-use-hosts.sha256").read_text().splitlines()
     if line and not line.startswith("#")
 )
 HOST = re.compile(r"\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\b", re.IGNORECASE)
