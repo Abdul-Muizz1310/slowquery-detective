@@ -4,6 +4,7 @@ Integration tests depend on Testcontainers Postgres (Docker). They are
 **skipped by default** and only run when explicitly requested:
 
     uv run pytest -m integration          # run only integration tests
+    uv run pytest -m slow                 # the slow ones too, as the nightly does
 
 This prevents accidental Docker waits during normal development. CI runs them:
 its ``integration`` job selects ``(integration or not integration) and not slow``
@@ -34,9 +35,9 @@ def pytest_collection_modifyitems(
     if not items:
         return
 
-    # If the user ran `pytest -m integration` or `-m "integration and ..."`, let them through.
+    # `-m integration`, `-m "integration and ..."` and the nightly's `-m slow` ask for them.
     markexpr = str(config.getoption("-m", default=""))
-    if "integration" in markexpr:
+    if "integration" in markexpr or markexpr.strip() == "slow":
         if not _docker_is_available():
             skip_marker = pytest.mark.skip(reason="Docker daemon not available")
             for item in items:

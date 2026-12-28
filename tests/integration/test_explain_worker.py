@@ -179,7 +179,7 @@ async def test_33_submit_overhead_under_10us(engine: AsyncEngine) -> None:
     every job has its own fingerprint, so each call takes the enqueue path
     (a repeated fingerprint would take the cheaper already-queued path)."""
     rounds, batch = 10, 1_000
-    w = worker(engine, InMemoryStoreWriter(), max_queue_size=rounds * batch)
+    w = worker(engine, InMemoryStoreWriter(), queue_size=rounds * batch)
     jobs = [job(f"{i:016x}", "select 1", "SELECT 1", ()) for i in range(rounds * batch)]
     per_call: list[float] = []
     for r in range(rounds):
