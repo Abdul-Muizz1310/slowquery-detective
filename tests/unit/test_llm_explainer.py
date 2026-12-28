@@ -265,6 +265,14 @@ async def test_14_invalid_json_returns_none(caplog: pytest.LogCaptureFixture) ->
 
 
 @respx.mock
+@pytest.mark.parametrize("body", [{"wrong_key": "data"}, {"choices": []}, {"choices": [{}]}])
+async def test_14_a_reply_without_a_message_returns_none(body: dict[str, Any]) -> None:
+    respx.post(f"{BASE}/chat/completions").mock(return_value=httpx.Response(200, json=body))
+    s = await explain(CANONICAL, PLAN, config=_config(), fingerprint_id=FID, now=0.0)
+    assert s is None
+
+
+@respx.mock
 async def test_15_missing_confidence_rejected() -> None:
     content = json.dumps({"diagnosis": "...", "suggestion": "CREATE INDEX ...", "kind": "index"})
     respx.post(f"{BASE}/chat/completions").mock(
