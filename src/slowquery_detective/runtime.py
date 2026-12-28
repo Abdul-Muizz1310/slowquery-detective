@@ -30,7 +30,7 @@ from slowquery_detective.core.fingerprint import is_explainable
 from slowquery_detective.core.rules import run_rules
 from slowquery_detective.core.rules.base import Rule, RuleContext, RuleSettings
 from slowquery_detective.core.rules.n_plus_one import is_n_plus_one
-from slowquery_detective.core.schemas import StoreState
+from slowquery_detective.core.schemas import RequestViewV1, StoreState
 from slowquery_detective.core.verdict import Finding, Verdict
 from slowquery_detective.errors import StoreSchemaTooNewError
 from slowquery_detective.explain import ExplainJob, ExplainWorker, log_rule_failures
@@ -44,7 +44,7 @@ from slowquery_detective.recorder import (
     merge_batches,
     with_percentiles,
 )
-from slowquery_detective.store import RequestViewData, StoreWriter, to_datetime
+from slowquery_detective.store import StoreWriter, to_datetime
 from slowquery_detective.tagging import spawn_untagged
 
 _LOG = logging.getLogger("slowquery_detective.runtime")
@@ -258,7 +258,7 @@ class Runtime:
             self._log.error("slowquery_detective.runtime.read_failed", exc_info=True)
             raise StoreUnavailableError from exc
 
-    async def request_view(self, request_id: str, *, limit: int) -> RequestViewData:
+    async def request_view(self, request_id: str, *, limit: int = 500) -> RequestViewV1:
         """What one request ran. The marks count the whole request, not one flush of it.
 
         Raises:
@@ -268,12 +268,15 @@ class Runtime:
             lambda store: store.request_view(self.service, request_id, limit=limit)
         )
         least = self._rule_settings.n_plus_one_min_calls
-        return replace(
-            view,
+        return RequestViewV1(
+            service=self.service,
+            request_id=request_id,
             statements=tuple(
                 s.model_copy(update={"n_plus_one": is_n_plus_one(s.kind, s.calls, least)})
                 for s in view.statements
             ),
+            totals=view.totals,
+            truncated=view.truncated,
         )
 
     # -- flushing -------------------------------------------------------------

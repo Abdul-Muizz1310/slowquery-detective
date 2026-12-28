@@ -93,7 +93,6 @@ TrustRequest = Callable[[Request], bool]
 _T = TypeVar("_T")
 
 _FINGERPRINT_ID: Final = re.compile(r"[0-9a-f]{16}")
-MAX_REQUEST_STATEMENTS: Final = 500
 
 
 def _filter_digest(query: ListQuery) -> str:
@@ -249,16 +248,7 @@ def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter
         runtime = _runtime()
         if parse_request_id(request_id) is None:
             raise HTTPException(status_code=404, detail="not found")
-        view = await _answer(
-            runtime.request_view(request_id, limit=MAX_REQUEST_STATEMENTS), "store_unavailable"
-        )
-        return RequestViewV1(
-            service=runtime.service,
-            request_id=request_id,
-            statements=view.statements,
-            totals=view.totals,
-            truncated=view.truncated,
-        )
+        return await _answer(runtime.request_view(request_id), "store_unavailable")
 
     # The 0.2 routes: the same data in the exact 0.2 shapes.
 
@@ -274,7 +264,7 @@ def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter
             query = ListQuery(since=since, limit=limit)
             page = await _answer(runtime.read(lambda s: s.list_queries(service, query)))
             return [legacy_row(row) for row in page.items]
-        view = await _answer(runtime.request_view(request_id, limit=MAX_REQUEST_STATEMENTS))
+        view = await _answer(runtime.request_view(request_id))
         rows = [
             legacy_request_row(s) for s in view.statements if since is None or s.last_seen >= since
         ]

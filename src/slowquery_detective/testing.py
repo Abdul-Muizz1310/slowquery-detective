@@ -1,8 +1,9 @@
-"""Helpers for tests of applications and stores (spec 08, section 15.7).
+"""Helpers for the tests of an application or a store (spec 08, section 15.7).
 
-:func:`check_store_contract` runs every rule a :class:`StoreWriter` must keep.
-It needs no test runner: a broken rule raises ``AssertionError``, and the
-message starts with the id of the case in the spec.
+:func:`drain` and :func:`request_statements` let a test ask what a request ran.
+:func:`check_store_contract` runs every rule a :class:`StoreWriter` must keep: a
+broken one raises ``AssertionError``, and the message starts with the id of its
+case. Nothing here needs a particular test runner.
 """
 
 from __future__ import annotations
@@ -14,13 +15,51 @@ from typing import Final
 
 from slowquery_detective.core.ddl import IndexCandidate, IndexKey
 from slowquery_detective.core.rules.base import Suggestion
+from slowquery_detective.core.schemas import RequestViewV1
 from slowquery_detective.core.verdict import Finding, Verdict
+from slowquery_detective.detective import Detective
 from slowquery_detective.recorder import Batch, FingerprintDelta, RequestDelta, SlowSample
+from slowquery_detective.runtime import Runtime
 from slowquery_detective.store import ListOrder, ListQuery, StoreWriter
 
-__all__ = ["check_store_contract"]
+__all__ = ["check_store_contract", "drain", "request_statements"]
 
 StoreFactory = Callable[[], Awaitable[StoreWriter]]
+
+
+def _runtime_of(detective: Detective) -> Runtime:
+    if detective._runtime is None:
+        raise RuntimeError("the library is disabled: SLOWQUERY_ENABLED is false")
+    return detective._runtime
+
+
+async def drain(detective: Detective, *, explain: bool = True) -> None:
+    """Write what is pending and, with ``explain``, finish every queued EXPLAIN job.
+
+    After it, a test finds the statements, plans and suggestions of all that ran
+    before. Without it they arrive in the background.
+
+    Raises:
+        RuntimeError: the library is disabled.
+    """
+    runtime = _runtime_of(detective)
+    await runtime.flush()
+    if explain:
+        await runtime.worker.drain()
+
+
+async def request_statements(detective: Detective, request_id: str) -> RequestViewV1:
+    """What the request ran: the body of ``GET {mount}/v1/requests/{request_id}``.
+
+    Raises:
+        RuntimeError: the library is disabled.
+    """
+    return await _runtime_of(detective).request_view(request_id)
+
+
+# ---------------------------------------------------------------------------
+# The store contract
+# ---------------------------------------------------------------------------
 
 _A, _B, _C, _D, _E = (letter * 16 for letter in "abcde")
 _ONE, _TWO = "contract-one", "contract-two"

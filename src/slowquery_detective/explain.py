@@ -395,7 +395,7 @@ class ExplainWorker:
         await self.open()
         # An empty context: nothing the worker runs is attributed to a request,
         # even when the worker is first started from inside one.
-        self._task = spawn_untagged(self._drain(), name="ExplainWorker")
+        self._task = spawn_untagged(self._work(), name="ExplainWorker")
 
     async def stop(self) -> None:
         task, self._task = self._task, None
@@ -459,6 +459,13 @@ class ExplainWorker:
         """Total jobs dropped due to a full queue (backpressure counter)."""
         return self._dropped_jobs
 
+    async def drain(self) -> None:
+        """Return when every job submitted so far has ended, whoever runs it."""
+        if self._task is None or self._task.done():
+            await self.process_pending()
+        else:
+            await self._queue.join()
+
     async def process_pending(self, limit: int | None = None) -> int:
         """Process up to ``limit`` queued jobs now; return how many were processed."""
         await self.open()
@@ -476,7 +483,7 @@ class ExplainWorker:
     # Internals
     # ------------------------------------------------------------------
 
-    async def _drain(self) -> None:
+    async def _work(self) -> None:
         while True:
             try:
                 job = await asyncio.wait_for(self._queue.get(), timeout=self._until_summary())
@@ -486,6 +493,7 @@ class ExplainWorker:
             await self._run(job)
 
     async def _run(self, job: ExplainJob) -> None:
+        queue = self._queue  # start() on another event loop makes a new one
         self._queued.discard(job.fingerprint.id)
         self._settled = False
         try:
@@ -498,6 +506,7 @@ class ExplainWorker:
             self._log.error("slowquery_detective.worker.process_error", exc_info=True)
         finally:
             self._processed_jobs += 1
+            queue.task_done()
         self._summarize_if_due()
 
     def _settle(self, outcome: ExplainOutcome) -> None:

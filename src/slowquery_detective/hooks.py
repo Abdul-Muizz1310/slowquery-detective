@@ -233,9 +233,8 @@ def detach(engine: Any) -> None:
         except Exception:
             _LOG.debug("slowquery_detective.hooks.remove_error_failed", exc_info=True)
 
-    with _SuppressSetattrErrors():
-        sync_engine._slowquery_listeners = None
-        sync_engine._slowquery_attached = False
+    sync_engine._slowquery_listeners = None
+    sync_engine._slowquery_attached = False
 
 
 # --------------------------------------------------------------------------
@@ -252,13 +251,3 @@ def _sync_engine(engine: Any) -> Any:
     accept arbitrary duck-typed engines in the test suite.
     """
     return getattr(engine, "sync_engine", engine)
-
-
-class _SuppressSetattrErrors:
-    """Swallow ``AttributeError`` so detach works on plain objects."""
-
-    def __enter__(self) -> None:
-        return None
-
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
-        return exc_type is AttributeError
