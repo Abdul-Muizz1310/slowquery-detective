@@ -108,7 +108,9 @@ async def test_LLM_15_a_low_selectivity_index_of_a_model_stays_unverified(
     )
     assert "ix_orders_status" not in body
     assert found.rationale.count("a partial index may suit it") == 1
-    [again], _ = await ask(engine, lab_dsn, sql, "paid", lifespans=3)
+    restarted = create_async_engine(engine.url)
+    [again], _ = await ask(restarted, lab_dsn, sql, "paid", lifespans=3)
+    await restarted.dispose()
     assert (again.rationale, again.first_seen) == (found.rationale, found.first_seen)
     assert again.last_confirmed_at > found.last_confirmed_at
 

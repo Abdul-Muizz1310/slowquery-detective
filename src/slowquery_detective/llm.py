@@ -37,6 +37,7 @@ _LOG = logging.getLogger("slowquery_detective.llm")
 RULE_NAME: Final = "llm_fallback"
 MAX_COOLDOWNS: Final = 2_048
 MAX_RATIONALE_CHARS: Final = 1_000
+MAX_INDEX_CHARS: Final = 2_000  # reading it is CPU work on the event loop (H3)
 _HOUR_S: Final = 3_600
 
 
@@ -238,14 +239,17 @@ class ModelFallback:
         index = None
         if answer.kind == "index":
             try:
-                index = read_index(answer.suggestion or "", fp.query, catalog)
+                text = answer.suggestion or ""
+                if len(text) > MAX_INDEX_CHARS:
+                    raise DdlCheckError("the text is too long for an index")
+                index = read_index(text, fp.query, catalog)
             except DdlCheckError:
                 self.discarded += 1
                 self._log.warning("slowquery_detective.llm.index_discarded")
                 return None
         elif answer.suggestion is None:
             return None
-        rationale = answer.diagnosis
+        rationale = answer.diagnosis.replace("\x00", "")  # Postgres keeps no NUL in a text
         if len(rationale) > MAX_RATIONALE_CHARS:
             rationale = rationale[: MAX_RATIONALE_CHARS - 3] + "..."
         return Suggestion(

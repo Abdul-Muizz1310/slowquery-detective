@@ -364,6 +364,7 @@ class ExplainWorker:
         self._wall_clock = wall_clock
 
         self._queue: asyncio.Queue[ExplainJob] = asyncio.Queue(maxsize=self._options.queue_size)
+        self._drain_lock = asyncio.Lock()  # one caller at a time runs jobs without a worker
         # Fingerprints in the queue or on their way to it, so never more than the queue holds.
         self._queued: set[str] = set()
         self._queued_lock = threading.Lock()  # hooks of a sync engine run on any thread
@@ -430,6 +431,7 @@ class ExplainWorker:
             # start over with a fresh one. Jobs queued on the old loop are dropped.
             self._dropped_jobs += self._queue.qsize()
             self._queue = asyncio.Queue(maxsize=self._queue.maxsize)
+            self._drain_lock = asyncio.Lock()
             self._queued.clear()
         self._loop = loop
         await self.open()
@@ -499,11 +501,20 @@ class ExplainWorker:
         return self._dropped_jobs
 
     async def drain(self) -> None:
-        """Return when every job submitted so far has ended, whoever runs it."""
-        if self._task is None or self._task.done():
-            await self.process_pending()
-        else:
-            await self._queue.join()
+        """Return when every job submitted so far has ended, whoever runs it.
+
+        A worker that stops meanwhile ends the wait: what is left in its queue is never run.
+        """
+        worker = self._task
+        if worker is None or worker.done():
+            async with self._drain_lock:  # another caller may have the last job in hand
+                await self.process_pending()
+            return
+        joined = asyncio.ensure_future(self._queue.join())
+        try:
+            await asyncio.wait({joined, worker}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            joined.cancel()
 
     async def process_pending(self, limit: int | None = None) -> int:
         """Process up to ``limit`` queued jobs now; return how many were processed."""

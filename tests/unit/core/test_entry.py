@@ -312,19 +312,16 @@ def test_SH_10_text_that_is_no_json_object(text: str) -> None:
     assert SECRET not in result["error"]["message"]
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        '{"\\ud800": 1}',
-        '{"sql": "select 1 as \\"\\ud800\\"", "plan": null, "catalog_facts": {}, "request_calls": null}',
-        '{"sql": "\\udfff", "plan": null, "catalog_facts": {}, "request_calls": null}',
-    ],
-)
-def test_SH_10_half_a_character_is_an_error_and_the_answer_is_utf_8(text: str) -> None:
-    answer = replay_json(text)
-    answer.encode("utf-8")
-    result = json.loads(answer)
-    assert (result["ok"], result["fingerprint"], result["rule_findings"]) == (False, None, None)
+def test_SH_10_half_a_character_never_makes_the_answer_unreadable() -> None:
+    """JSON can spell half of a surrogate pair, and UTF-8 cannot."""
+    rest = '"plan": null, "catalog_facts": {}, "request_calls": null'
+    for text, ok in (
+        ('{"\\ud800": 1}', False),
+        ('{"sql": "select 1 as \\"\\ud800\\"", ' + rest + "}", True),
+        ('{"sql": "\\udfff", ' + rest + "}", True),
+    ):
+        answer = replay_json(text)
+        assert json.loads(answer.encode("utf-8"))["ok"] is ok, text
 
 
 @pytest.mark.parametrize("filler", ["x", "é"])

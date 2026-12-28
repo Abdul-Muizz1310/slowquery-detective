@@ -151,7 +151,8 @@ async def check_the_list(c: httpx.AsyncClient) -> None:
     assert len(decoded["f"]) == 16
 
     def altered(**changes: Any) -> str:
-        raw = json.dumps({k: v for k, v in (decoded | changes).items() if v is not ...})
+        kept = {k: v for k, v in (decoded | changes).items() if v is not ...}
+        raw = json.dumps(kept, separators=(",", ":"))
         return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
 
     same = {"order": "last_seen", "min_max_ms": 0.1}
@@ -180,7 +181,7 @@ async def check_the_list(c: httpx.AsyncClient) -> None:
     ]
     for order, keys in (
         ("calls", (1.5, 1e19, 2**63, -(2**63) - 1, -1e300, "5", True, None)),
-        ("total_ms", (10**400, "5", True, None)),
+        ("total_ms", (10**309, "5", True, None)),
     ):
         end = (await v1(c, QueryListV1, "/queries", limit=3, order=order)).next_cursor
         assert end is not None

@@ -12,13 +12,16 @@ both ``sslmode`` and ``channel_binding``. So:
   kept as given;
 - anything else — another database, a sync-only driver — is rejected.
 
-Error messages never include the URL, which carries the password.
+Error messages never include the URL, which carries the password. The parsers
+quote what they cannot read, so their own messages are dropped.
 """
 
 from __future__ import annotations
 
 from typing import Final
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit
+
+from sqlalchemy.engine import make_url
 
 _ASYNCPG: Final = "postgresql+asyncpg"
 _PSYCOPG: Final = "postgresql+psycopg"
@@ -36,11 +39,26 @@ def _join(scheme: str, netloc: str, path: str, query: str, fragment: str) -> str
     return out
 
 
+def _split(url: str) -> SplitResult:
+    """The parts of a URL that both parsers can read. SQLAlchemy finds the host in another way."""
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # read on access
+        if parts.scheme:
+            make_url(url)
+    except Exception:
+        raise ValueError(
+            "store_url cannot be read: check the host and the port, and percent-encode special "
+            "characters in the user name and the password"
+        ) from None
+    return parts
+
+
 def normalise_store_url(url: str) -> str:
     """Return a URL ``create_async_engine`` can open, or raise ``ValueError``."""
     if not isinstance(url, str) or not url.strip():
         raise ValueError("store_url must be a non-empty Postgres URL")
-    parts = urlsplit(url.strip())
+    parts = _split(url.strip())
     scheme = parts.scheme.lower()
     if scheme not in _TO_ASYNCPG and scheme != _PSYCOPG:
         raise ValueError(
