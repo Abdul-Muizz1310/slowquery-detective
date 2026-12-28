@@ -267,6 +267,7 @@ class ExplainWorker:
         rules: Sequence[Rule],
         explainer: ExplainerCallable | None,
         *,
+        service: str,
         options: ExplainOptions | None = None,
         rule_settings: RuleSettings | None = None,
         verify_settings: VerifySettings | None = None,
@@ -288,6 +289,7 @@ class ExplainWorker:
         self._engine_factory = engine_factory
         self._engine: AsyncEngine | None = None
         self._store = store
+        self._service = service
         self._rules = tuple(rules)
         self._rule_settings = rule_settings or RuleSettings()
         self._catalog = catalog or CatalogLookup(now=now)
@@ -536,21 +538,19 @@ class ExplainWorker:
             findings += await self._ask_model(self._explainer, job, result)
 
         self._cool_down(fp.id)
+        confirmed_at = self._wall_clock()
         try:
             await self._store.upsert_plan(
-                fp.id, result.stored_plan, result.plan.total_cost, self._wall_clock()
+                self._service, fp.id, result.stored_plan, result.plan.total_cost, confirmed_at
             )
         except Exception:
             _LOG.error("slowquery.worker.store_upsert_plan_error", exc_info=True)
 
-        if findings:
-            try:
-                await self._store_findings(fp.id, findings)
-            except Exception:
-                _LOG.error("slowquery.worker.store_insert_suggestions_error", exc_info=True)
-
-    async def _store_findings(self, fingerprint_id: str, findings: Sequence[Finding]) -> None:
-        await self._store.insert_suggestions(fingerprint_id, [f.suggestion for f in findings])
+        try:
+            # Also when nothing was found: advice of an earlier plan must not stay.
+            await self._store.replace_plan_suggestions(self._service, fp.id, findings, confirmed_at)
+        except Exception:
+            _LOG.error("slowquery.worker.store_insert_suggestions_error", exc_info=True)
 
     async def _ask_model(
         self, explainer: ExplainerCallable, job: ExplainJob, result: _Explained

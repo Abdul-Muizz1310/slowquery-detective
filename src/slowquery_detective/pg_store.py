@@ -1,18 +1,15 @@
-"""Postgres store — spec 07 §Stores, cases 16-22 and 34-42.
+"""The Postgres store (spec 08, section 12).
 
-Upstreamed from slowquery-demo-backend's ``PostgresStoreWriter`` (its
-DEVIATIONS §8) and reshaped for the fleet:
-
-- its **own** async engine (small pool, pre-ping, recycle; asyncpg's statement
-  cache off behind PgBouncer), never instrumented by the hooks;
-- schema ``slowquery``, created at startup by idempotent ``CREATE … IF NOT
-  EXISTS`` DDL under a transaction-scoped advisory lock, so a boot that runs it
-  twice, or two processes that boot together, both succeed;
-- batched, additive upserts in one transaction per flush, rows in key order;
-- no foreign keys: plans and suggestions may arrive before a fingerprint's
+- Its **own** async engine: a small pool, pre-ping, recycle, asyncpg's statement
+  cache off behind PgBouncer. The hooks never see it.
+- Schema ``slowquery``, brought to the newest version at start
+  (:mod:`slowquery_detective.migrations`). A newer schema is never written.
+- Additive upserts in one transaction per flush, rows in key order.
+- No foreign keys: plans and suggestions may arrive before a fingerprint's
   first flush.
 
-Every statement lives in a module-level constant.
+Every value is a bound parameter. The list query is put together from the
+constant pieces below.
 """
 
 from __future__ import annotations
@@ -20,112 +17,48 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from pydantic import JsonValue
 from sqlalchemy import text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import RowMapping, make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
-from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.core.schemas import (
-    ExplainPlanOut,
-    QueryDetail,
-    QueryRow,
-    SampleOut,
-    SuggestionOut,
+    PlanV1,
+    QueryRowV1,
+    RequestStatementV1,
+    RequestTotalsV1,
+    SampleV1,
+    SuggestionOrigin,
+    SuggestionV1,
+    VerdictV1,
 )
+from slowquery_detective.core.verdict import Finding
+from slowquery_detective.errors import StoreSchemaTooNewError
+from slowquery_detective.migrations import migrate, read_version
 from slowquery_detective.recorder import Batch
-from slowquery_detective.store import RECENT_SAMPLES, StoreWriter, to_datetime
+from slowquery_detective.store import (
+    RECENT_SAMPLES,
+    ListOrder,
+    ListQuery,
+    QueryDetailData,
+    QueryPage,
+    RequestViewData,
+    StoreWriter,
+    page_of,
+    to_datetime,
+)
 from slowquery_detective.store_url import normalise_store_url
 
-SCHEMA_VERSION: Final = 1
-# pg_advisory_xact_lock key: "slow" in ASCII.
-_LOCK_KEY: Final = 0x736C6F77
+StoreState = Literal["starting", "ready", "unavailable", "schema_too_new"]
 
-_SQL_SCHEMA_PRESENT: Final = (
-    "SELECT to_regclass('slowquery.query_fingerprints') IS NOT NULL"
-    " AND to_regclass('slowquery.request_stats') IS NOT NULL"
-    " AND to_regclass('slowquery.query_samples') IS NOT NULL"
-    " AND to_regclass('slowquery.explain_plans') IS NOT NULL"
-    " AND to_regclass('slowquery.suggestions') IS NOT NULL"
-    " AND to_regclass('slowquery.schema_version') IS NOT NULL"
-)
-_SQL_LOCK: Final = "SELECT pg_advisory_xact_lock(:key)"
-
-DDL: Final[tuple[str, ...]] = (
-    "CREATE SCHEMA IF NOT EXISTS slowquery",
-    """CREATE TABLE IF NOT EXISTS slowquery.query_fingerprints (
-        service text NOT NULL,
-        id text NOT NULL CHECK (id ~ '^[0-9a-f]{16}$'),
-        canonical_sql text NOT NULL,
-        first_seen timestamptz NOT NULL,
-        last_seen timestamptz NOT NULL,
-        call_count bigint NOT NULL CHECK (call_count > 0),
-        total_ms double precision NOT NULL CHECK (total_ms >= 0),
-        max_ms double precision NOT NULL CHECK (max_ms >= 0),
-        p50_ms double precision,
-        p95_ms double precision,
-        p99_ms double precision,
-        PRIMARY KEY (service, id)
-    )""",
-    "CREATE INDEX IF NOT EXISTS ix_query_fingerprints_service_last_seen"
-    " ON slowquery.query_fingerprints (service, last_seen)",
-    """CREATE TABLE IF NOT EXISTS slowquery.request_stats (
-        service text NOT NULL,
-        request_id text NOT NULL,
-        fingerprint_id text NOT NULL,
-        calls bigint NOT NULL CHECK (calls > 0),
-        total_ms double precision NOT NULL CHECK (total_ms >= 0),
-        max_ms double precision NOT NULL CHECK (max_ms >= 0),
-        first_seen timestamptz NOT NULL,
-        last_seen timestamptz NOT NULL,
-        PRIMARY KEY (service, request_id, fingerprint_id)
-    )""",
-    "CREATE INDEX IF NOT EXISTS ix_request_stats_service_last_seen"
-    " ON slowquery.request_stats (service, last_seen)",
-    """CREATE TABLE IF NOT EXISTS slowquery.query_samples (
-        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        service text NOT NULL,
-        fingerprint_id text NOT NULL,
-        request_id text,
-        duration_ms double precision NOT NULL CHECK (duration_ms >= 0),
-        sampled_at timestamptz NOT NULL
-    )""",
-    "CREATE INDEX IF NOT EXISTS ix_query_samples_service_fp_sampled_at"
-    " ON slowquery.query_samples (service, fingerprint_id, sampled_at DESC)",
-    "CREATE INDEX IF NOT EXISTS ix_query_samples_service_sampled_at"
-    " ON slowquery.query_samples (service, sampled_at)",
-    """CREATE TABLE IF NOT EXISTS slowquery.explain_plans (
-        fingerprint_id text PRIMARY KEY,
-        plan_json jsonb NOT NULL,
-        cost double precision,
-        captured_at timestamptz NOT NULL
-    )""",
-    """CREATE TABLE IF NOT EXISTS slowquery.suggestions (
-        id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-        fingerprint_id text NOT NULL,
-        kind text NOT NULL CHECK (kind IN ('index', 'rewrite', 'denormalize', 'partition')),
-        source text NOT NULL CHECK (source IN ('rules', 'llm')),
-        sql text NOT NULL DEFAULT '',
-        rationale text NOT NULL,
-        applied_at timestamptz,
-        created_at timestamptz NOT NULL DEFAULT now(),
-        CONSTRAINT uq_suggestions_fp_kind_sql UNIQUE (fingerprint_id, kind, sql)
-    )""",
-    """CREATE TABLE IF NOT EXISTS slowquery.schema_version (
-        version integer PRIMARY KEY,
-        applied_at timestamptz NOT NULL DEFAULT now()
-    )""",
-    f"INSERT INTO slowquery.schema_version (version) VALUES ({SCHEMA_VERSION})"
-    " ON CONFLICT (version) DO NOTHING",
-)
-
-_SQL_UPSERT_FINGERPRINT: Final = """
+# A row keeps the scheme and kind it was inserted with.
+_UPSERT_FINGERPRINT = text("""
 INSERT INTO slowquery.query_fingerprints AS f
-    (service, id, canonical_sql, first_seen, last_seen, call_count, total_ms, max_ms,
-     p50_ms, p95_ms, p99_ms)
-VALUES (:service, :id, :sql, :first_seen, :last_seen, :calls, :total_ms, :max_ms,
+    (service, id, canonical_sql, scheme, statement_kind, first_seen, last_seen, call_count,
+     total_ms, max_ms, p50_ms, p95_ms, p99_ms)
+VALUES (:service, :id, :sql, 2, :kind, :first_seen, :last_seen, :calls, :total_ms, :max_ms,
         :p50, :p95, :p99)
 ON CONFLICT (service, id) DO UPDATE SET
     first_seen = LEAST(f.first_seen, EXCLUDED.first_seen),
@@ -136,8 +69,8 @@ ON CONFLICT (service, id) DO UPDATE SET
     p50_ms = COALESCE(EXCLUDED.p50_ms, f.p50_ms),
     p95_ms = COALESCE(EXCLUDED.p95_ms, f.p95_ms),
     p99_ms = COALESCE(EXCLUDED.p99_ms, f.p99_ms)
-"""
-_SQL_UPSERT_REQUEST: Final = """
+""")
+_UPSERT_REQUEST = text("""
 INSERT INTO slowquery.request_stats AS r
     (service, request_id, fingerprint_id, calls, total_ms, max_ms, first_seen, last_seen)
 VALUES (:service, :request_id, :fid, :calls, :total_ms, :max_ms, :first_seen, :last_seen)
@@ -147,64 +80,95 @@ ON CONFLICT (service, request_id, fingerprint_id) DO UPDATE SET
     max_ms = GREATEST(r.max_ms, EXCLUDED.max_ms),
     first_seen = LEAST(r.first_seen, EXCLUDED.first_seen),
     last_seen = GREATEST(r.last_seen, EXCLUDED.last_seen)
-"""
-_SQL_INSERT_SAMPLE: Final = """
+""")
+_INSERT_SAMPLE = text("""
 INSERT INTO slowquery.query_samples (service, fingerprint_id, request_id, duration_ms, sampled_at)
 VALUES (:service, :fid, :request_id, :duration_ms, :sampled_at)
-"""
-_SQL_UPSERT_PLAN: Final = """
-INSERT INTO slowquery.explain_plans AS p (fingerprint_id, plan_json, cost, captured_at)
-VALUES (:fid, CAST(:plan AS jsonb), :cost, :captured_at)
-ON CONFLICT (fingerprint_id) DO UPDATE SET
+""")
+_UPSERT_PLAN = text("""
+INSERT INTO slowquery.explain_plans AS p (service, fingerprint_id, plan_json, cost, captured_at)
+VALUES (:service, :fid, CAST(:plan AS jsonb), :cost, :captured_at)
+ON CONFLICT (service, fingerprint_id) DO UPDATE SET
     plan_json = EXCLUDED.plan_json, cost = EXCLUDED.cost, captured_at = EXCLUDED.captured_at
 WHERE EXCLUDED.captured_at >= p.captured_at
-"""
-_SQL_INSERT_SUGGESTION: Final = """
-INSERT INTO slowquery.suggestions (fingerprint_id, kind, source, sql, rationale)
-VALUES (:fid, :kind, :source, :sql, :rationale)
-ON CONFLICT (fingerprint_id, kind, sql) DO NOTHING
-"""
-_SQL_SWEEP_SAMPLES: Final = (
-    "DELETE FROM slowquery.query_samples WHERE service = :service AND sampled_at < :cutoff"
+""")
+_CLEAR_PLAN_SUGGESTIONS = text("""
+DELETE FROM slowquery.suggestions
+WHERE service = :service AND fingerprint_id = :fid AND origin = 'plan'
+RETURNING rule_name, sql, first_seen
+""")
+_INSERT_SUGGESTION: Final = """
+INSERT INTO slowquery.suggestions AS s
+    (service, fingerprint_id, rule_name, source, origin, kind, sql, rationale, confidence,
+     verification, verification_reason, est_cost_before, est_cost_after,
+     first_seen, last_confirmed_at)
+VALUES (:service, :fid, :rule_name, :source, :origin, :kind, :sql, :rationale, :confidence,
+        :verification, :reason, :before, :after, :first_seen, :confirmed_at)
+ON CONFLICT (service, fingerprint_id, rule_name, sql) DO """
+# Another worker may have written the same finding meanwhile.
+_INSERT_PLAN_SUGGESTION = text(_INSERT_SUGGESTION + "NOTHING")
+_UPSERT_TRAFFIC_SUGGESTION = text(
+    _INSERT_SUGGESTION
+    + """UPDATE SET last_confirmed_at = GREATEST(s.last_confirmed_at, EXCLUDED.last_confirmed_at),
+    confidence = EXCLUDED.confidence, rationale = EXCLUDED.rationale"""
 )
-_SQL_SWEEP_REQUESTS: Final = (
-    "DELETE FROM slowquery.request_stats WHERE service = :service AND last_seen < :cutoff"
+_HAS_SUGGESTIONS = text(
+    "SELECT EXISTS (SELECT 1 FROM slowquery.suggestions"
+    " WHERE service = :service AND fingerprint_id = :fid)"
+)
+# Fingerprints go last: a request row is never newer than its fingerprint, so none is stranded.
+_SWEEPS: Final = tuple(
+    text(f"DELETE FROM slowquery.{table} WHERE service = :service AND {column} < :cutoff")
+    for table, column in (
+        ("request_stats", "last_seen"),
+        ("query_samples", "sampled_at"),
+        ("suggestions", "last_confirmed_at"),
+        ("explain_plans", "captured_at"),
+        ("query_fingerprints", "last_seen"),
+    )
 )
 
-_FP_COLUMNS: Final = (
-    "id, canonical_sql, first_seen, last_seen, call_count, total_ms, max_ms, p50_ms, p95_ms, p99_ms"
+_HAS_PLAN: Final = (
+    "EXISTS (SELECT 1 FROM slowquery.explain_plans p"
+    " WHERE p.service = f.service AND p.fingerprint_id = f.id)"
 )
-_SQL_LIST: Final = (
-    f"SELECT {_FP_COLUMNS} FROM slowquery.query_fingerprints WHERE service = :service"
-    " ORDER BY total_ms DESC, id LIMIT :limit"
+_HAS_SUGGESTION: Final = (
+    "EXISTS (SELECT 1 FROM slowquery.suggestions s"
+    " WHERE s.service = f.service AND s.fingerprint_id = f.id)"
 )
-_SQL_LIST_SINCE: Final = (
-    f"SELECT {_FP_COLUMNS} FROM slowquery.query_fingerprints"
-    " WHERE service = :service AND last_seen >= :since ORDER BY total_ms DESC, id LIMIT :limit"
+_FINGERPRINT: Final = (
+    "SELECT f.id, f.scheme, f.canonical_sql, coalesce(f.statement_kind, 'unknown') AS kind,"
+    " f.first_seen, f.last_seen, f.call_count, f.total_ms, f.max_ms, f.p50_ms, f.p95_ms, f.p99_ms,"
+    f" {_HAS_PLAN} AS has_plan FROM slowquery.query_fingerprints f WHERE f.service = :service"
 )
-_REQ_SELECT: Final = (
-    "SELECT r.fingerprint_id, f.canonical_sql, r.first_seen, r.last_seen, r.calls,"
-    " r.total_ms, r.max_ms FROM slowquery.request_stats r"
-    " JOIN slowquery.query_fingerprints f ON f.service = r.service AND f.id = r.fingerprint_id"
-    " WHERE r.service = :service AND r.request_id = :request_id"
+_GET_FINGERPRINT = text(f"{_FINGERPRINT} AND f.id = :fid")
+_ORDER_COLUMNS: Final[dict[ListOrder, str]] = {
+    "total_ms": "f.total_ms",
+    "calls": "f.call_count",
+    "max_ms": "f.max_ms",
+    "last_seen": "f.last_seen",
+}
+_REQUEST_ROWS = text("""
+SELECT r.fingerprint_id AS id, f.scheme, f.canonical_sql,
+    coalesce(f.statement_kind, 'unknown') AS kind,
+    r.calls, r.total_ms, r.max_ms, r.first_seen, r.last_seen,
+    count(*) OVER () AS all_rows, sum(r.calls) OVER () AS all_calls,
+    sum(r.total_ms) OVER () AS all_ms
+FROM slowquery.request_stats r
+JOIN slowquery.query_fingerprints f ON f.service = r.service AND f.id = r.fingerprint_id
+WHERE r.service = :service AND r.request_id = :request_id
+ORDER BY r.first_seen, r.fingerprint_id LIMIT :limit
+""")
+_SUGGESTIONS = text("""
+SELECT fingerprint_id, rule_name, source, origin, kind, sql, rationale, confidence, verification,
+    verification_reason, est_cost_before, est_cost_after, first_seen, last_confirmed_at
+FROM slowquery.suggestions WHERE service = :service AND fingerprint_id = ANY(:ids) ORDER BY id
+""")
+_GET_PLAN = text(
+    "SELECT plan_json::text AS plan, cost, captured_at FROM slowquery.explain_plans"
+    " WHERE service = :service AND fingerprint_id = :fid"
 )
-_SQL_LIST_REQUEST: Final = f"{_REQ_SELECT} ORDER BY r.total_ms DESC, r.fingerprint_id LIMIT :limit"
-_SQL_LIST_REQUEST_SINCE: Final = (
-    f"{_REQ_SELECT} AND r.last_seen >= :since ORDER BY r.total_ms DESC, r.fingerprint_id"
-    " LIMIT :limit"
-)
-_SQL_SUGGESTIONS_FOR: Final = (
-    "SELECT fingerprint_id, kind, source, sql, rationale, applied_at FROM slowquery.suggestions"
-    " WHERE fingerprint_id = ANY(:ids) ORDER BY id"
-)
-_SQL_GET_FINGERPRINT: Final = (
-    f"SELECT {_FP_COLUMNS} FROM slowquery.query_fingerprints WHERE service = :service AND id = :fid"
-)
-_SQL_GET_PLAN: Final = (
-    "SELECT plan_json::text, cost, captured_at FROM slowquery.explain_plans"
-    " WHERE fingerprint_id = :fid"
-)
-_SQL_RECENT_SAMPLES: Final = (
+_RECENT_SAMPLES = text(
     "SELECT duration_ms, request_id, sampled_at FROM slowquery.query_samples"
     " WHERE service = :service AND fingerprint_id = :fid"
     " ORDER BY sampled_at DESC, id DESC LIMIT :limit"
@@ -244,26 +208,47 @@ def _engine_for(url: str) -> AsyncEngine:
 class PostgresStoreWriter(StoreWriter):
     """The service's own Postgres, schema ``slowquery``."""
 
+    store_kind = "postgres"
+
     def __init__(self, store_url: str) -> None:
         self.url = normalise_store_url(store_url)
         self.engine = _engine_for(self.url)
+        self._state: StoreState = "starting"
+        self._too_new: StoreSchemaTooNewError | None = None
+
+    @property
+    def state(self) -> StoreState:
+        return self._state
 
     # -- lifecycle -------------------------------------------------------------
 
     async def start(self) -> None:
-        async with self.engine.begin() as conn:
-            if (await conn.execute(text(_SQL_SCHEMA_PRESENT))).scalar_one():
-                return
-            await conn.execute(text(_SQL_LOCK), {"key": _LOCK_KEY})
-            for statement in DDL:
-                await conn.execute(text(statement))
+        try:
+            await migrate(self.engine)
+        except StoreSchemaTooNewError as exc:
+            self._state, self._too_new = "schema_too_new", exc
+            raise
+        except Exception:
+            self._state = "unavailable"
+            raise
+        self._state, self._too_new = "ready", None
 
     async def close(self) -> None:
         await self.engine.dispose()
 
+    async def schema_version(self) -> int | None:
+        async with self.engine.connect() as conn:
+            return await read_version(conn)
+
+    def _writable(self) -> None:
+        """Refuse to write into a schema this release does not know."""
+        if self._too_new is not None:
+            raise StoreSchemaTooNewError(self._too_new.found, self._too_new.supported)
+
     # -- writes ----------------------------------------------------------------
 
     async def write_batch(self, service: str, batch: Batch) -> None:
+        self._writable()
         if batch.is_empty():
             return
         fingerprints = [
@@ -271,6 +256,7 @@ class PostgresStoreWriter(StoreWriter):
                 "service": service,
                 "id": fid,
                 "sql": d.canonical_sql,
+                "kind": d.kind,
                 "first_seen": to_datetime(d.first_seen),
                 "last_seen": to_datetime(d.last_seen),
                 "calls": d.calls,
@@ -307,161 +293,243 @@ class PostgresStoreWriter(StoreWriter):
         ]
         async with self.engine.begin() as conn:
             if fingerprints:
-                await conn.execute(text(_SQL_UPSERT_FINGERPRINT), fingerprints)
+                await conn.execute(_UPSERT_FINGERPRINT, fingerprints)
             if requests:
-                await conn.execute(text(_SQL_UPSERT_REQUEST), requests)
+                await conn.execute(_UPSERT_REQUEST, requests)
             if samples:
-                await conn.execute(text(_SQL_INSERT_SAMPLE), samples)
+                await conn.execute(_INSERT_SAMPLE, samples)
 
     async def upsert_plan(
         self,
+        service: str,
         fingerprint_id: str,
         plan_json: dict[str, JsonValue],
-        cost: float | None,
+        est_total_cost: float | None,
         captured_at: datetime,
     ) -> None:
+        self._writable()
         async with self.engine.begin() as conn:
             await conn.execute(
-                text(_SQL_UPSERT_PLAN),
+                _UPSERT_PLAN,
                 {
+                    "service": service,
                     "fid": fingerprint_id,
                     "plan": json.dumps(plan_json),
-                    "cost": cost,
+                    "cost": est_total_cost,
                     "captured_at": captured_at,
                 },
             )
 
-    async def insert_suggestions(
-        self, fingerprint_id: str, suggestions: Sequence[Suggestion]
+    async def replace_plan_suggestions(
+        self,
+        service: str,
+        fingerprint_id: str,
+        findings: Sequence[Finding],
+        confirmed_at: datetime,
     ) -> None:
-        if not suggestions:
-            return
-        rows = [
-            {
-                "fid": fingerprint_id,
-                "kind": s.kind,
-                "source": s.source,
-                "sql": s.sql or "",
-                "rationale": s.rationale,
-            }
-            for s in suggestions
-        ]
+        self._writable()
         async with self.engine.begin() as conn:
-            await conn.execute(text(_SQL_INSERT_SUGGESTION), rows)
+            cleared = await conn.execute(
+                _CLEAR_PLAN_SUGGESTIONS, {"service": service, "fid": fingerprint_id}
+            )
+            first_seen = {(row.rule_name, row.sql): row.first_seen for row in cleared}
+            rows = _suggestion_rows(service, fingerprint_id, findings, "plan", confirmed_at)
+            for row in rows:
+                row["first_seen"] = first_seen.get((row["rule_name"], row["sql"]), confirmed_at)
+            if rows:
+                await conn.execute(_INSERT_PLAN_SUGGESTION, rows)
+
+    async def upsert_traffic_suggestions(
+        self,
+        service: str,
+        fingerprint_id: str,
+        findings: Sequence[Finding],
+        confirmed_at: datetime,
+    ) -> None:
+        self._writable()
+        rows = _suggestion_rows(service, fingerprint_id, findings, "traffic", confirmed_at)
+        if rows:
+            async with self.engine.begin() as conn:
+                await conn.execute(_UPSERT_TRAFFIC_SUGGESTION, rows)
+
+    async def has_suggestions(self, service: str, fingerprint_id: str) -> bool:
+        async with self.engine.connect() as conn:
+            found: bool = (
+                await conn.execute(_HAS_SUGGESTIONS, {"service": service, "fid": fingerprint_id})
+            ).scalar_one()
+        return found
 
     async def sweep(self, service: str, cutoff: datetime) -> None:
-        params = {"service": service, "cutoff": cutoff}
+        self._writable()
         async with self.engine.begin() as conn:
-            await conn.execute(text(_SQL_SWEEP_SAMPLES), params)
-            await conn.execute(text(_SQL_SWEEP_REQUESTS), params)
+            for statement in _SWEEPS:
+                await conn.execute(statement, {"service": service, "cutoff": cutoff})
 
     # -- reads -----------------------------------------------------------------
 
     @staticmethod
-    async def _suggestions(conn: AsyncConnection, ids: list[str]) -> dict[str, list[SuggestionOut]]:
-        out: dict[str, list[SuggestionOut]] = {i: [] for i in ids}
-        if not ids:
-            return out
-        for fid, kind, source, sql, rationale, applied_at in await conn.execute(
-            text(_SQL_SUGGESTIONS_FOR), {"ids": ids}
-        ):
-            out[fid].append(
-                SuggestionOut(
-                    kind=kind,
-                    source=source,
-                    sql=sql or None,
-                    rationale=rationale,
-                    applied_at=applied_at,
-                )
-            )
-        return out
+    async def _suggestions(
+        conn: AsyncConnection, service: str, ids: Sequence[str]
+    ) -> dict[str, tuple[SuggestionV1, ...]]:
+        found: dict[str, tuple[SuggestionV1, ...]] = dict.fromkeys(ids, ())
+        if ids:
+            rows = await conn.execute(_SUGGESTIONS, {"service": service, "ids": list(ids)})
+            for row in rows.mappings():
+                found[row["fingerprint_id"]] += (_suggestion(row),)
+        return found
 
-    @staticmethod
-    def _fingerprint_row(row: Any, suggestions: list[SuggestionOut]) -> QueryRow:
-        fid, sql, first, last, calls, total, mx, p50, p95, p99 = row
-        return QueryRow(
-            id=fid,
-            fingerprint=sql,
-            first_seen=first,
-            last_seen=last,
-            call_count=calls,
-            total_ms=total,
-            p50_ms=p50,
-            p95_ms=p95,
-            p99_ms=p99,
-            max_ms=mx,
-            suggestions=suggestions,
-        )
-
-    async def list_queries(
-        self, service: str, *, since: datetime | None, limit: int
-    ) -> list[QueryRow]:
-        params: dict[str, Any] = {"service": service, "limit": limit}
-        sql = _SQL_LIST
-        if since is not None:
-            sql, params["since"] = _SQL_LIST_SINCE, since
+    async def list_queries(self, service: str, query: ListQuery) -> QueryPage:
+        statement, values = _list_statement(query)
         async with self.engine.connect() as conn:
-            rows = (await conn.execute(text(sql), params)).all()
-            sugg = await self._suggestions(conn, [r[0] for r in rows])
-        return [self._fingerprint_row(r, sugg[r[0]]) for r in rows]
+            rows = (await conn.execute(text(statement), values | {"service": service})).mappings()
+            found = rows.all()
+            advice = await self._suggestions(conn, service, [row["id"] for row in found])
+        return page_of([_query_row(row, advice[row["id"]]) for row in found], query)
 
-    async def list_request_queries(
-        self, service: str, request_id: str, *, since: datetime | None, limit: int
-    ) -> list[QueryRow]:
-        params: dict[str, Any] = {"service": service, "request_id": request_id, "limit": limit}
-        sql = _SQL_LIST_REQUEST
-        if since is not None:
-            sql, params["since"] = _SQL_LIST_REQUEST_SINCE, since
+    async def request_view(self, service: str, request_id: str, *, limit: int) -> RequestViewData:
+        values = {"service": service, "request_id": request_id, "limit": limit}
         async with self.engine.connect() as conn:
-            rows = (await conn.execute(text(sql), params)).all()
-            sugg = await self._suggestions(conn, [r[0] for r in rows])
-        return [
-            QueryRow(
-                id=fid,
-                fingerprint=canonical,
-                first_seen=first,
-                last_seen=last,
-                call_count=calls,
-                total_ms=total,
-                p50_ms=None,
-                p95_ms=None,
-                p99_ms=None,
-                max_ms=mx,
-                suggestions=sugg[fid],
-            )
-            for fid, canonical, first, last, calls, total, mx in rows
-        ]
-
-    async def get_query(self, service: str, fingerprint_id: str) -> QueryDetail | None:
-        async with self.engine.connect() as conn:
-            fp = (
-                await conn.execute(
-                    text(_SQL_GET_FINGERPRINT), {"service": service, "fid": fingerprint_id}
+            rows = (await conn.execute(_REQUEST_ROWS, values)).mappings().all()
+            advice = await self._suggestions(conn, service, [row["id"] for row in rows])
+        total = rows[0]["all_rows"] if rows else 0
+        return RequestViewData(
+            statements=tuple(
+                RequestStatementV1(
+                    id=row["id"],
+                    scheme=row["scheme"],
+                    fingerprint=row["canonical_sql"],
+                    kind=row["kind"],
+                    calls=row["calls"],
+                    total_ms=row["total_ms"],
+                    max_ms=row["max_ms"],
+                    first_seen=row["first_seen"],
+                    last_seen=row["last_seen"],
+                    n_plus_one=False,
+                    suggestions=advice[row["id"]],
                 )
-            ).first()
-            if fp is None:
-                return None
-            sugg = (await self._suggestions(conn, [fingerprint_id]))[fingerprint_id]
-            plan = (await conn.execute(text(_SQL_GET_PLAN), {"fid": fingerprint_id})).first()
-            samples = (
-                await conn.execute(
-                    text(_SQL_RECENT_SAMPLES),
-                    {"service": service, "fid": fingerprint_id, "limit": RECENT_SAMPLES},
-                )
-            ).all()
-        row = self._fingerprint_row(fp, sugg)
-        return QueryDetail(
-            fingerprint=row,
-            canonical_sql=row.fingerprint,
-            explain_plan=(
-                None
-                if plan is None
-                else ExplainPlanOut(
-                    plan_json=json.loads(plan[0]), cost=plan[1], captured_at=plan[2]
-                )
+                for row in rows
             ),
-            suggestions=sugg,
-            recent_samples=[
-                SampleOut(duration_ms=d, request_id=rid, sampled_at=at) for d, rid, at in samples
-            ],
+            totals=RequestTotalsV1(
+                fingerprints=total,
+                calls=int(rows[0]["all_calls"]) if rows else 0,
+                total_ms=rows[0]["all_ms"] if rows else 0.0,
+            ),
+            truncated=total > len(rows),
         )
+
+    async def get_query(self, service: str, fingerprint_id: str) -> QueryDetailData | None:
+        one = {"service": service, "fid": fingerprint_id}
+        async with self.engine.connect() as conn:
+            row = (await conn.execute(_GET_FINGERPRINT, one)).mappings().one_or_none()
+            if row is None:
+                return None
+            advice = await self._suggestions(conn, service, [fingerprint_id])
+            plan = (await conn.execute(_GET_PLAN, one)).one_or_none()
+            samples = (await conn.execute(_RECENT_SAMPLES, one | {"limit": RECENT_SAMPLES})).all()
+        return QueryDetailData(
+            query=_query_row(row, advice[fingerprint_id]),
+            plan=None
+            if plan is None
+            else PlanV1(
+                plan_json=json.loads(plan.plan),
+                est_total_cost=plan.cost,
+                captured_at=plan.captured_at,
+            ),
+            recent_samples=tuple(
+                SampleV1(duration_ms=d, request_id=rid, sampled_at=at) for d, rid, at in samples
+            ),
+        )
+
+
+def _suggestion_rows(
+    service: str,
+    fingerprint_id: str,
+    findings: Sequence[Finding],
+    origin: SuggestionOrigin,
+    confirmed_at: datetime,
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "service": service,
+            "fid": fingerprint_id,
+            "rule_name": f.suggestion.rule_name,
+            "source": f.suggestion.source,
+            "origin": origin,
+            "kind": f.suggestion.kind,
+            "sql": f.suggestion.sql or "",
+            "rationale": f.suggestion.rationale,
+            "confidence": f.suggestion.confidence,
+            "verification": f.verdict.status,
+            "reason": f.verdict.reason,
+            "before": f.verdict.est_cost_before,
+            "after": f.verdict.est_cost_after,
+            "first_seen": confirmed_at,
+            "confirmed_at": confirmed_at,
+        }
+        for f in findings
+    ]
+
+
+def _suggestion(row: RowMapping) -> SuggestionV1:
+    return SuggestionV1(
+        rule_name=row["rule_name"],
+        source=row["source"],
+        origin=row["origin"],
+        kind=row["kind"],
+        sql=row["sql"] or None,
+        rationale=row["rationale"],
+        confidence=row["confidence"],
+        verification=VerdictV1(
+            status=row["verification"],
+            reason=row["verification_reason"],
+            est_cost_before=row["est_cost_before"],
+            est_cost_after=row["est_cost_after"],
+        ),
+        first_seen=row["first_seen"],
+        last_confirmed_at=row["last_confirmed_at"],
+    )
+
+
+def _query_row(row: RowMapping, suggestions: tuple[SuggestionV1, ...]) -> QueryRowV1:
+    return QueryRowV1(
+        id=row["id"],
+        scheme=row["scheme"],
+        fingerprint=row["canonical_sql"],
+        kind=row["kind"],
+        first_seen=row["first_seen"],
+        last_seen=row["last_seen"],
+        call_count=row["call_count"],
+        total_ms=row["total_ms"],
+        max_ms=row["max_ms"],
+        mean_ms=row["total_ms"] / row["call_count"],
+        p50_ms=row["p50_ms"],
+        p95_ms=row["p95_ms"],
+        p99_ms=row["p99_ms"],
+        has_plan=row["has_plan"],
+        suggestions=suggestions,
+    )
+
+
+def _list_statement(query: ListQuery) -> tuple[str, dict[str, Any]]:
+    """The keyset query for one page: constant SQL pieces and bound values."""
+    column = _ORDER_COLUMNS[query.order]
+    parts, values = [_FINGERPRINT], dict[str, Any](limit=query.limit + 1)
+    if query.since is not None:
+        parts.append("AND f.last_seen >= :since")
+        values["since"] = query.since
+    if query.min_max_ms is not None:
+        parts.append("AND f.max_ms >= :min_max_ms")
+        values["min_max_ms"] = query.min_max_ms
+    for wanted, exists in ((query.has_suggestion, _HAS_SUGGESTION), (query.has_plan, _HAS_PLAN)):
+        if wanted is not None:
+            parts.append(f"AND {exists}" if wanted else f"AND NOT {exists}")
+    if query.kind == "unknown":
+        parts.append("AND f.statement_kind IS NULL")
+    elif query.kind is not None:
+        parts.append("AND f.statement_kind = :kind")
+        values["kind"] = query.kind
+    if query.cursor is not None:
+        parts.append(f"AND ({column} < :after OR ({column} = :after AND f.id > :after_id))")
+        values |= {"after": query.cursor.value, "after_id": query.cursor.id}
+    parts.append(f"ORDER BY {column} DESC, f.id LIMIT :limit")
+    return " ".join(parts), values

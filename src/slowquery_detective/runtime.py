@@ -88,7 +88,7 @@ class Runtime:
     def observe(self, obs: Observation) -> None:
         try:
             fp = obs.fingerprint
-            self.recorder.observe(fp.id, fp.canonical_sql, obs.duration_ms, obs.request_id)
+            self.recorder.observe(fp.id, fp.canonical_sql, obs.duration_ms, obs.request_id, fp.kind)
             if obs.duration_ms < self.recorder.threshold_ms or not self.worker.enabled:
                 return
             if not is_explainable(fp):

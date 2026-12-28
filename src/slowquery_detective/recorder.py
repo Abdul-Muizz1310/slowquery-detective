@@ -24,6 +24,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Final
 
+from slowquery_detective.core.sqltext import StatementKind
+
 MAX_FINGERPRINTS: Final = 10_000
 MAX_REQUESTS: Final = 10_000
 MAX_SAMPLES: Final = 1_000
@@ -35,6 +37,7 @@ RequestKey = tuple[str, str]
 @dataclass(frozen=True, slots=True)
 class FingerprintDelta:
     canonical_sql: str
+    kind: StatementKind
     calls: int
     total_ms: float
     max_ms: float
@@ -81,6 +84,7 @@ EMPTY_BATCH: Final = Batch()
 def _merge_fp(a: FingerprintDelta, b: FingerprintDelta) -> FingerprintDelta:
     return FingerprintDelta(
         canonical_sql=a.canonical_sql,
+        kind=a.kind,
         calls=a.calls + b.calls,
         total_ms=a.total_ms + b.total_ms,
         max_ms=max(a.max_ms, b.max_ms),
@@ -167,9 +171,9 @@ class Recorder:
         self._max_requests = max_requests
         self._max_samples = max_samples
         self._lock = threading.Lock()
-        # Mutable accumulators: [calls, total, max, first, last] (+ sql for fps).
+        # Mutable accumulators: [calls, total, max, first, last] (+ sql and kind for fps).
         self._fps: dict[str, list[float]] = {}
-        self._sql: dict[str, str] = {}
+        self._text: dict[str, tuple[str, StatementKind]] = {}
         self._reqs: dict[RequestKey, list[float]] = {}
         self._samples: list[SlowSample] = []
         self._dropped = 0
@@ -180,6 +184,7 @@ class Recorder:
         canonical_sql: str,
         duration_ms: float,
         request_id: str | None,
+        kind: StatementKind,
     ) -> None:
         """Record one statement. Never raises for bad input; counts it as dropped."""
         now = self._clock()
@@ -193,7 +198,7 @@ class Recorder:
                     self._dropped += 1
                     return
                 self._fps[fingerprint_id] = [1, duration_ms, duration_ms, now, now]
-                self._sql[fingerprint_id] = canonical_sql
+                self._text[fingerprint_id] = (canonical_sql, kind)
             else:
                 fp[0] += 1
                 fp[1] += duration_ms
@@ -225,15 +230,15 @@ class Recorder:
     def drain(self) -> Batch:
         """Take everything recorded so far, leaving the recorder empty."""
         with self._lock:
-            fps, sql, reqs = self._fps, self._sql, self._reqs
+            fps, texts, reqs = self._fps, self._text, self._reqs
             samples, dropped = self._samples, self._dropped
-            self._fps, self._sql, self._reqs = {}, {}, {}
+            self._fps, self._text, self._reqs = {}, {}, {}
             self._samples, self._dropped = [], 0
         if not (fps or reqs or samples or dropped):
             return EMPTY_BATCH
         return Batch(
             fingerprints={
-                k: FingerprintDelta(sql[k], int(v[0]), v[1], v[2], v[3], v[4])
+                k: FingerprintDelta(*texts[k], int(v[0]), v[1], v[2], v[3], v[4])
                 for k, v in fps.items()
             },
             requests={k: RequestDelta(int(v[0]), v[1], v[2], v[3], v[4]) for k, v in reqs.items()},

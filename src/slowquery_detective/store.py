@@ -1,54 +1,122 @@
-"""The store interface and the in-process default — spec 07 §Stores.
+"""Store interface and the in-memory implementation (spec 08, section 12).
 
-A :class:`StoreWriter` persists what the runtime flushes (fingerprint, request
-and sample aggregates), what the EXPLAIN worker produces (plans, suggestions),
-and answers the two read routes. Two implementations ship:
-
-- :class:`InMemoryStoreWriter` — process-local and bounded; the default when
-  ``install`` gets neither ``store_url`` nor ``store``. Each process sees only
-  its own traffic.
-- :class:`~slowquery_detective.pg_store.PostgresStoreWriter` — the service's
-  own Postgres, schema ``slowquery``; what ``store_url`` selects.
-
-Traffic (fingerprints, request aggregates, samples) is kept per ``service``;
-plans and suggestions describe a statement against a database and are keyed by
-fingerprint only. Both implementations pass ``tests/store_contract.py``.
+``StoreWriter`` is the extension point: a custom store implements every method
+below and passes ``slowquery_detective.testing.check_store_contract``.
+``InMemoryStoreWriter`` keeps everything in the process: the default, for local
+use and tests. ``PostgresStoreWriter`` (``pg_store``) keeps it in Postgres.
 """
 
 from __future__ import annotations
 
 import abc
 from collections import OrderedDict, deque
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Final
+from typing import ClassVar, Final, Literal
 
 from pydantic import JsonValue
 
-from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.core.schemas import (
-    ExplainPlanOut,
-    QueryDetail,
-    QueryRow,
-    SampleOut,
-    SuggestionOut,
+    PlanV1,
+    QueryKind,
+    QueryRowV1,
+    RequestStatementV1,
+    RequestTotalsV1,
+    SampleV1,
+    SuggestionOrigin,
+    SuggestionV1,
+    suggestion_v1,
 )
+from slowquery_detective.core.verdict import Finding
 from slowquery_detective.recorder import Batch, FingerprintDelta, RequestDelta
 
 RECENT_SAMPLES: Final = 20
+
+ListOrder = Literal["total_ms", "calls", "max_ms", "last_seen"]
 
 
 def to_datetime(epoch_seconds: float) -> datetime:
     return datetime.fromtimestamp(epoch_seconds, UTC)
 
 
+@dataclass(frozen=True, slots=True)
+class PageKey:
+    """Where a page ends: the last row's sort value and id."""
+
+    value: float | datetime
+    id: str
+
+
+@dataclass(frozen=True, slots=True)
+class ListQuery:
+    """What to list: the chosen order descending, then ``id`` ascending."""
+
+    order: ListOrder = "total_ms"
+    since: datetime | None = None  # last_seen at or after it
+    min_max_ms: float | None = None
+    has_suggestion: bool | None = None
+    has_plan: bool | None = None
+    kind: QueryKind | None = None
+    limit: int = 50
+    cursor: PageKey | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class QueryPage:
+    items: tuple[QueryRowV1, ...]
+    next_key: PageKey | None  # None on the last page
+
+
+@dataclass(frozen=True, slots=True)
+class RequestViewData:
+    """What one request ran. A store leaves ``n_plus_one`` false: its threshold is a setting."""
+
+    statements: tuple[RequestStatementV1, ...]  # by first_seen, then id
+    totals: RequestTotalsV1  # of the whole request, also when the list is cut
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class QueryDetailData:
+    query: QueryRowV1
+    plan: PlanV1 | None
+    recent_samples: tuple[SampleV1, ...]  # newest first
+
+
+def order_value(row: QueryRowV1, order: ListOrder) -> float | datetime:
+    """The value ``row`` sorts by."""
+    if order == "calls":
+        return row.call_count
+    if order == "last_seen":
+        return row.last_seen
+    return row.max_ms if order == "max_ms" else row.total_ms
+
+
+def page_of(rows: Sequence[QueryRowV1], query: ListQuery) -> QueryPage:
+    """Cut ``rows``, read with one row more than the limit, to a page."""
+    items = tuple(rows[: query.limit])
+    more = len(rows) > query.limit
+    last = PageKey(order_value(items[-1], query.order), items[-1].id) if more else None
+    return QueryPage(items, last)
+
+
 class StoreWriter(abc.ABC):
-    """Where slowquery-detective keeps what it observes. Subclass all methods."""
+    """Where slowquery-detective keeps what it observes. Subclass all abstract methods."""
+
+    store_kind: ClassVar[Literal["memory", "postgres", "custom"]] = "custom"
 
     @abc.abstractmethod
     async def start(self) -> None:
-        """Prepare the store (create schema, open pools). Idempotent; may raise."""
+        """Migrate or prepare the store. Idempotent; may raise."""
+
+    @abc.abstractmethod
+    async def close(self) -> None:
+        """Release resources. Idempotent."""
+
+    @abc.abstractmethod
+    async def schema_version(self) -> int | None:
+        """The version of the stored schema; ``None`` for a store without one."""
 
     @abc.abstractmethod
     async def write_batch(self, service: str, batch: Batch) -> None:
@@ -57,42 +125,57 @@ class StoreWriter(abc.ABC):
     @abc.abstractmethod
     async def upsert_plan(
         self,
+        service: str,
         fingerprint_id: str,
         plan_json: dict[str, JsonValue],
-        cost: float | None,
+        est_total_cost: float | None,
         captured_at: datetime,
     ) -> None:
-        """Store the (already scrubbed) latest plan for a fingerprint."""
+        """Keep the (already scrubbed) plan, unless a newer one is stored."""
 
     @abc.abstractmethod
-    async def insert_suggestions(
-        self, fingerprint_id: str, suggestions: Sequence[Suggestion]
+    async def replace_plan_suggestions(
+        self,
+        service: str,
+        fingerprint_id: str,
+        findings: Sequence[Finding],
+        confirmed_at: datetime,
     ) -> None:
-        """Add suggestions; one row per ``(fingerprint_id, kind, sql)``."""
+        """Replace what the last plan suggested, in one step.
+
+        ``first_seen`` carries over for the same rule and SQL. Suggestions from
+        traffic stay.
+        """
+
+    @abc.abstractmethod
+    async def upsert_traffic_suggestions(
+        self,
+        service: str,
+        fingerprint_id: str,
+        findings: Sequence[Finding],
+        confirmed_at: datetime,
+    ) -> None:
+        """Add what the traffic suggests, or confirm it again."""
+
+    @abc.abstractmethod
+    async def has_suggestions(self, service: str, fingerprint_id: str) -> bool:
+        """True when any suggestion is stored for the fingerprint."""
 
     @abc.abstractmethod
     async def sweep(self, service: str, cutoff: datetime) -> None:
-        """Delete the service's samples and request aggregates older than ``cutoff``."""
+        """Delete the service's rows older than ``cutoff``, each table by its own age."""
 
     @abc.abstractmethod
-    async def list_queries(
-        self, service: str, *, since: datetime | None, limit: int
-    ) -> list[QueryRow]:
-        """The service's fingerprints, ``total_ms`` desc then ``id``."""
+    async def list_queries(self, service: str, query: ListQuery) -> QueryPage:
+        """One page of the service's fingerprints."""
 
     @abc.abstractmethod
-    async def list_request_queries(
-        self, service: str, request_id: str, *, since: datetime | None, limit: int
-    ) -> list[QueryRow]:
-        """The fingerprints one request executed, with that request's numbers."""
+    async def request_view(self, service: str, request_id: str, *, limit: int) -> RequestViewData:
+        """The statements one request ran, with that request's numbers."""
 
     @abc.abstractmethod
-    async def get_query(self, service: str, fingerprint_id: str) -> QueryDetail | None:
-        """Detail for one fingerprint of the service, or ``None``."""
-
-    @abc.abstractmethod
-    async def close(self) -> None:
-        """Release resources. Idempotent."""
+    async def get_query(self, service: str, fingerprint_id: str) -> QueryDetailData | None:
+        """One fingerprint with its plan and recent samples, or ``None``."""
 
 
 # ---------------------------------------------------------------------------
@@ -128,17 +211,33 @@ class _Traffic:
         )
 
 
+SuggestionKey = tuple[str, str]  # (rule_name, sql)
+
+
 @dataclass
 class _Fingerprint:
     canonical_sql: str
+    kind: QueryKind
     traffic: _Traffic
-    p50_ms: float | None
-    p95_ms: float | None
-    p99_ms: float | None
+    percentiles: tuple[float | None, float | None, float | None]
+
+
+@dataclass
+class _Advice:
+    """The plan and the suggestions of one fingerprint. They may arrive before its first flush."""
+
+    plan: PlanV1 | None = None
+    suggestions: dict[SuggestionKey, SuggestionV1] = field(default_factory=dict)
+
+
+def _key(suggestion: SuggestionV1) -> SuggestionKey:
+    return suggestion.rule_name, suggestion.sql or ""
 
 
 class InMemoryStoreWriter(StoreWriter):
     """Process-local store: bounded, swept, never shared between processes."""
+
+    store_kind = "memory"
 
     def __init__(
         self,
@@ -154,9 +253,8 @@ class InMemoryStoreWriter(StoreWriter):
         self._max_request_rows = max_request_rows
         self._fps: dict[tuple[str, str], _Fingerprint] = {}
         self._reqs: OrderedDict[tuple[str, str, str], _Traffic] = OrderedDict()
-        self._samples: dict[tuple[str, str], deque[SampleOut]] = {}
-        self._plans: dict[str, ExplainPlanOut] = {}
-        self._suggestions: dict[str, dict[tuple[str, str], SuggestionOut]] = {}
+        self._samples: dict[tuple[str, str], deque[SampleV1]] = {}
+        self._advice: dict[tuple[str, str], _Advice] = {}
 
     async def start(self) -> None:
         return None
@@ -164,23 +262,23 @@ class InMemoryStoreWriter(StoreWriter):
     async def close(self) -> None:
         return None
 
+    async def schema_version(self) -> int | None:
+        return None
+
     # -- writes ----------------------------------------------------------------
 
     async def write_batch(self, service: str, batch: Batch) -> None:
         for fid, delta in batch.fingerprints.items():
+            new = (delta.p50_ms, delta.p95_ms, delta.p99_ms)
             fp = self._fps.get((service, fid))
             if fp is None:
                 self._fps[(service, fid)] = _Fingerprint(
-                    delta.canonical_sql,
-                    _Traffic.of(delta),
-                    delta.p50_ms,
-                    delta.p95_ms,
-                    delta.p99_ms,
+                    delta.canonical_sql, delta.kind, _Traffic.of(delta), new
                 )
                 continue
             fp.traffic.add(delta)
             if delta.p50_ms is not None:
-                fp.p50_ms, fp.p95_ms, fp.p99_ms = delta.p50_ms, delta.p95_ms, delta.p99_ms
+                fp.percentiles = new
         while len(self._fps) > self._max_fingerprints:
             self._evict_least_recently_seen()
         for (rid, fid), rdelta in batch.requests.items():
@@ -202,7 +300,7 @@ class InMemoryStoreWriter(StoreWriter):
                 (service, sample.fingerprint_id), deque(maxlen=self._max_samples)
             )
             bucket.append(
-                SampleOut(
+                SampleV1(
                     duration_ms=sample.duration_ms,
                     request_id=sample.request_id,
                     sampled_at=to_datetime(sample.sampled_at),
@@ -210,113 +308,200 @@ class InMemoryStoreWriter(StoreWriter):
             )
 
     def _evict_least_recently_seen(self) -> None:
-        (service, fid), _fp = min(self._fps.items(), key=lambda kv: kv[1].traffic.last_seen)
-        del self._fps[(service, fid)]
-        self._samples.pop((service, fid), None)
-        for key in [k for k in self._reqs if k[0] == service and k[2] == fid]:
-            del self._reqs[key]
-        if not any(f == fid for _s, f in self._fps):
-            self._plans.pop(fid, None)
-            self._suggestions.pop(fid, None)
+        key = min(self._fps, key=lambda k: self._fps[k].traffic.last_seen)
+        self._forget(key)
+
+    def _forget(self, key: tuple[str, str]) -> None:
+        """Drop a fingerprint and everything that hangs off it."""
+        service, fid = key
+        del self._fps[key]
+        self._samples.pop(key, None)
+        self._advice.pop(key, None)
+        for request in [k for k in self._reqs if k[0] == service and k[2] == fid]:
+            del self._reqs[request]
 
     async def upsert_plan(
         self,
+        service: str,
         fingerprint_id: str,
         plan_json: dict[str, JsonValue],
-        cost: float | None,
+        est_total_cost: float | None,
         captured_at: datetime,
     ) -> None:
-        current = self._plans.get(fingerprint_id)
-        if current is not None and current.captured_at > captured_at:
-            return  # an older plan never replaces a newer one
-        self._plans[fingerprint_id] = ExplainPlanOut(
-            plan_json=plan_json, cost=cost, captured_at=captured_at
-        )
-
-    async def insert_suggestions(
-        self, fingerprint_id: str, suggestions: Sequence[Suggestion]
-    ) -> None:
-        bucket = self._suggestions.setdefault(fingerprint_id, {})
-        for s in suggestions:
-            bucket.setdefault(
-                (s.kind, s.sql or ""),
-                SuggestionOut(
-                    kind=s.kind, source=s.source, sql=s.sql, rationale=s.rationale, applied_at=None
-                ),
+        advice = self._advice.setdefault((service, fingerprint_id), _Advice())
+        if advice.plan is None or advice.plan.captured_at <= captured_at:
+            advice.plan = PlanV1(
+                plan_json=plan_json, est_total_cost=est_total_cost, captured_at=captured_at
             )
 
+    def _put(
+        self,
+        advice: _Advice,
+        findings: Sequence[Finding],
+        origin: SuggestionOrigin,
+        confirmed_at: datetime,
+        known: dict[SuggestionKey, SuggestionV1],
+    ) -> None:
+        for finding in findings:
+            new = suggestion_v1(
+                finding, origin=origin, first_seen=confirmed_at, last_confirmed_at=confirmed_at
+            )
+            before = known.get(_key(new))
+            if before is not None:
+                new = new.model_copy(update={"first_seen": before.first_seen})
+            advice.suggestions[_key(new)] = new
+
+    async def replace_plan_suggestions(
+        self,
+        service: str,
+        fingerprint_id: str,
+        findings: Sequence[Finding],
+        confirmed_at: datetime,
+    ) -> None:
+        advice = self._advice.setdefault((service, fingerprint_id), _Advice())
+        known = dict(advice.suggestions)
+        advice.suggestions = {k: s for k, s in known.items() if s.origin == "traffic"}
+        fresh = [
+            f for f in findings
+            if (f.suggestion.rule_name, f.suggestion.sql or "") not in advice.suggestions
+        ]  # fmt: skip
+        self._put(advice, fresh, "plan", confirmed_at, known)
+
+    async def upsert_traffic_suggestions(
+        self,
+        service: str,
+        fingerprint_id: str,
+        findings: Sequence[Finding],
+        confirmed_at: datetime,
+    ) -> None:
+        advice = self._advice.setdefault((service, fingerprint_id), _Advice())
+        self._put(advice, findings, "traffic", confirmed_at, advice.suggestions)
+
+    async def has_suggestions(self, service: str, fingerprint_id: str) -> bool:
+        advice = self._advice.get((service, fingerprint_id))
+        return advice is not None and bool(advice.suggestions)
+
     async def sweep(self, service: str, cutoff: datetime) -> None:
-        for key in [
+        for request in [
             k for k, row in self._reqs.items() if k[0] == service and row.last_seen < cutoff
         ]:
-            del self._reqs[key]
-        for (svc, _fid), bucket in self._samples.items():
-            if svc != service:
-                continue
-            kept = [s for s in bucket if s.sampled_at >= cutoff]
-            bucket.clear()
-            bucket.extend(kept)
+            del self._reqs[request]
+        for key, bucket in self._samples.items():
+            if key[0] == service:
+                kept = [s for s in bucket if s.sampled_at >= cutoff]
+                bucket.clear()
+                bucket.extend(kept)
+        for key, advice in self._advice.items():
+            if key[0] == service:
+                advice.suggestions = {
+                    k: s for k, s in advice.suggestions.items() if s.last_confirmed_at >= cutoff
+                }
+                if advice.plan is not None and advice.plan.captured_at < cutoff:
+                    advice.plan = None
+        for key in [
+            k for k, fp in self._fps.items() if k[0] == service and fp.traffic.last_seen < cutoff
+        ]:
+            self._forget(key)
+        for key in [k for k, a in self._advice.items() if a.plan is None and not a.suggestions]:
+            del self._advice[key]
 
     # -- reads -----------------------------------------------------------------
 
-    def _suggestions_for(self, fingerprint_id: str) -> list[SuggestionOut]:
-        return list(self._suggestions.get(fingerprint_id, {}).values())
+    def _suggestions_of(self, key: tuple[str, str]) -> tuple[SuggestionV1, ...]:
+        advice = self._advice.get(key)
+        return () if advice is None else tuple(advice.suggestions.values())
 
-    def _row(self, fid: str, fp: _Fingerprint, traffic: _Traffic, *, per_request: bool) -> QueryRow:
-        return QueryRow(
-            id=fid,
+    def _row(self, key: tuple[str, str]) -> QueryRowV1:
+        fp, advice = self._fps[key], self._advice.get(key)
+        traffic = fp.traffic
+        p50, p95, p99 = fp.percentiles
+        return QueryRowV1(
+            id=key[1],
+            scheme=2,
             fingerprint=fp.canonical_sql,
+            kind=fp.kind,
             first_seen=traffic.first_seen,
             last_seen=traffic.last_seen,
             call_count=traffic.calls,
             total_ms=traffic.total_ms,
-            p50_ms=None if per_request else fp.p50_ms,
-            p95_ms=None if per_request else fp.p95_ms,
-            p99_ms=None if per_request else fp.p99_ms,
             max_ms=traffic.max_ms,
-            suggestions=self._suggestions_for(fid),
+            mean_ms=traffic.total_ms / traffic.calls,
+            p50_ms=p50,
+            p95_ms=p95,
+            p99_ms=p99,
+            has_plan=advice is not None and advice.plan is not None,
+            suggestions=self._suggestions_of(key),
         )
 
     @staticmethod
-    def _top(rows: list[QueryRow], since: datetime | None, limit: int) -> list[QueryRow]:
-        kept = [r for r in rows if since is None or r.last_seen >= since]
-        kept.sort(key=lambda r: (-r.total_ms, r.id))
-        return kept[:limit]
+    def _matches(row: QueryRowV1, query: ListQuery) -> bool:
+        return (
+            (query.since is None or row.last_seen >= query.since)
+            and (query.min_max_ms is None or row.max_ms >= query.min_max_ms)
+            and (query.has_suggestion is None or bool(row.suggestions) == query.has_suggestion)
+            and (query.has_plan is None or row.has_plan == query.has_plan)
+            and (query.kind is None or row.kind == query.kind)
+        )
 
-    async def list_queries(
-        self, service: str, *, since: datetime | None, limit: int
-    ) -> list[QueryRow]:
+    async def list_queries(self, service: str, query: ListQuery) -> QueryPage:
+        rows: Iterable[QueryRowV1] = (self._row(key) for key in self._fps if key[0] == service)
+        value: Callable[[QueryRowV1], float | datetime] = lambda row: order_value(row, query.order)  # noqa: E731
+        kept = sorted((r for r in rows if self._matches(r, query)), key=lambda r: r.id)
+        kept.sort(key=value, reverse=True)  # stable: ties stay in id order
+        cursor = query.cursor
+        if cursor is not None:
+            kept = [
+                r
+                for r in kept
+                if value(r) < cursor.value or (value(r) == cursor.value and r.id > cursor.id)  # type: ignore[operator]
+            ]
+        return page_of(kept[: query.limit + 1], query)
+
+    async def request_view(self, service: str, request_id: str, *, limit: int) -> RequestViewData:
         rows = [
-            self._row(fid, fp, fp.traffic, per_request=False)
-            for (svc, fid), fp in self._fps.items()
-            if svc == service
+            (fid, traffic)
+            for (svc, rid, fid), traffic in self._reqs.items()
+            if svc == service and rid == request_id and (service, fid) in self._fps
         ]
-        return self._top(rows, since, limit)
+        rows.sort(key=lambda row: (row[1].first_seen, row[0]))
+        statements = []
+        for fid, traffic in rows[:limit]:
+            fp = self._fps[(service, fid)]
+            statements.append(
+                RequestStatementV1(
+                    id=fid,
+                    scheme=2,
+                    fingerprint=fp.canonical_sql,
+                    kind=fp.kind,
+                    calls=traffic.calls,
+                    total_ms=traffic.total_ms,
+                    max_ms=traffic.max_ms,
+                    first_seen=traffic.first_seen,
+                    last_seen=traffic.last_seen,
+                    n_plus_one=False,
+                    suggestions=self._suggestions_of((service, fid)),
+                )
+            )
+        return RequestViewData(
+            statements=tuple(statements),
+            totals=RequestTotalsV1(
+                fingerprints=len(rows),
+                calls=sum(t.calls for _, t in rows),
+                total_ms=sum(t.total_ms for _, t in rows),
+            ),
+            truncated=len(rows) > limit,
+        )
 
-    async def list_request_queries(
-        self, service: str, request_id: str, *, since: datetime | None, limit: int
-    ) -> list[QueryRow]:
-        rows: list[QueryRow] = []
-        for (svc, rid, fid), traffic in self._reqs.items():
-            if svc != service or rid != request_id:
-                continue
-            fp = self._fps.get((service, fid))
-            if fp is not None:
-                rows.append(self._row(fid, fp, traffic, per_request=True))
-        return self._top(rows, since, limit)
-
-    async def get_query(self, service: str, fingerprint_id: str) -> QueryDetail | None:
-        fp = self._fps.get((service, fingerprint_id))
-        if fp is None:
+    async def get_query(self, service: str, fingerprint_id: str) -> QueryDetailData | None:
+        key = (service, fingerprint_id)
+        if key not in self._fps:
             return None
-        row = self._row(fingerprint_id, fp, fp.traffic, per_request=False)
+        advice = self._advice.get(key)
         # Newest first; among equal timestamps, the later-inserted first.
-        samples = list(reversed(self._samples.get((service, fingerprint_id), ())))
+        samples = list(reversed(self._samples.get(key, ())))
         samples.sort(key=lambda s: s.sampled_at, reverse=True)
-        return QueryDetail(
-            fingerprint=row,
-            canonical_sql=fp.canonical_sql,
-            explain_plan=self._plans.get(fingerprint_id),
-            suggestions=row.suggestions,
-            recent_samples=samples[:RECENT_SAMPLES],
+        return QueryDetailData(
+            query=self._row(key),
+            plan=None if advice is None else advice.plan,
+            recent_samples=tuple(samples[:RECENT_SAMPLES]),
         )

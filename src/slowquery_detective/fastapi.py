@@ -44,14 +44,20 @@ import slowquery_detective.hooks as hooks
 from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.core import default_rules
 from slowquery_detective.core.rules.base import Suggestion
-from slowquery_detective.core.schemas import QueryDetail, QueryRow
+from slowquery_detective.core.schemas import (
+    QueryDetail,
+    QueryRow,
+    legacy_detail,
+    legacy_request_row,
+    legacy_row,
+)
 from slowquery_detective.explain import ExplainerCallable, ExplainWorker
 from slowquery_detective.llm_explainer import LlmConfig
 from slowquery_detective.llm_explainer import explain as llm_explain
 from slowquery_detective.pg_store import PostgresStoreWriter
 from slowquery_detective.recorder import Recorder
 from slowquery_detective.runtime import Runtime
-from slowquery_detective.store import InMemoryStoreWriter, StoreWriter
+from slowquery_detective.store import InMemoryStoreWriter, ListQuery, StoreWriter
 from slowquery_detective.tagging import REQUEST_ID_PATTERN, RequestIdMiddleware
 
 _LOG = logging.getLogger("slowquery_detective.fastapi")
@@ -59,6 +65,7 @@ _LOG = logging.getLogger("slowquery_detective.fastapi")
 Authorize = Callable[[Request], Awaitable[bool]]
 
 _FINGERPRINT_ID: Final = re.compile(r"[0-9a-f]{16}")
+MAX_REQUEST_STATEMENTS: Final = 500
 
 
 def build_router(runtime: Runtime, authorize: Authorize | None) -> APIRouter:
@@ -95,10 +102,17 @@ def build_router(runtime: Runtime, authorize: Authorize | None) -> APIRouter:
     ) -> list[QueryRow]:
         await _ready_store()
         if request_id is None:
-            return await runtime.store.list_queries(runtime.service, since=since, limit=limit)
-        return await runtime.store.list_request_queries(
-            runtime.service, request_id, since=since, limit=limit
+            page = await runtime.store.list_queries(
+                runtime.service, ListQuery(since=since, limit=limit)
+            )
+            return [legacy_row(row) for row in page.items]
+        view = await runtime.store.request_view(
+            runtime.service, request_id, limit=MAX_REQUEST_STATEMENTS
         )
+        rows = [
+            legacy_request_row(s) for s in view.statements if since is None or s.last_seen >= since
+        ]
+        return sorted(rows, key=lambda row: (-row.total_ms, row.id))[:limit]
 
     @router.get("/queries/{fingerprint_id}", response_model=QueryDetail)
     async def query_detail(fingerprint_id: str) -> QueryDetail:
@@ -108,7 +122,7 @@ def build_router(runtime: Runtime, authorize: Authorize | None) -> APIRouter:
         detail = await runtime.store.get_query(runtime.service, fingerprint_id)
         if detail is None:
             raise HTTPException(status_code=404, detail="not found")
-        return detail
+        return legacy_detail(detail.query, detail.plan, detail.recent_samples)
 
     return router
 
@@ -288,7 +302,7 @@ def install(
 
     buffer = RingBuffer()
     explainer, llm_client = _llm(enable_llm, llm_config)
-    worker = ExplainWorker(engine, chosen, default_rules(), explainer)
+    worker = ExplainWorker(engine, chosen, default_rules(), explainer, service=service)
 
     def _on_start() -> None:
         # A lifespan that ran before detached the hooks and closed the client.

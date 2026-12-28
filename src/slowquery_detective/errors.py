@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__all__: list[str] = []  # internal module: import the public names from the root
+__all__ = ["MissingExtraError", "StoreSchemaTooNewError"]
 
 
 class MissingExtraError(ImportError):
@@ -10,4 +10,11 @@ class MissingExtraError(ImportError):
 
 
 class StoreSchemaTooNewError(RuntimeError):
-    """The store holds a schema version newer than this library knows."""
+    """The store's schema comes from a newer release. This one never writes to it."""
+
+    def __init__(self, found: int, supported: int) -> None:
+        super().__init__(
+            f"the slowquery store is at schema version {found}; this release knows {supported}"
+        )
+        self.found = found
+        self.supported = supported
