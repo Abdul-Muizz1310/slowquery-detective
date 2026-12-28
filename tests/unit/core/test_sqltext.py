@@ -855,7 +855,7 @@ CUT = " /* truncated */"
         ("select $%(a-b)s zq1kab $$", "select ?" + CUT),
         ("select $t%(a b)s zq1kab $t$", "select ?" + CUT),
         ("select $$ $%(a-b)s zq1kab $$", "select ?" + CUT),
-        ("select 'a'%(a b)s, 'zq1kab'", "select ?" + CUT),
+        ("select 'a'%(a b)s, 'zq1kab'", "select ? ?" + CUT),
         ("select %(a-b)s1, 'zq1kab'", "select ?" + CUT),
         ("select E'%(a-b)s\\' zq1kab'", "select ?" + CUT),
         # The `)s` lies past the end of the E string that holds the `%(`.
@@ -888,6 +888,7 @@ def test_PV_21_any_pyformat_name(sql: str, expected: str) -> None:
         ('select U&"x%("a)s zq1kab"', "select ?" + CUT),
         ("select 1 /* %(*/a)s zq1kab */", "select ? ?" + CUT),
         ("select 1 -- %(\n)s zq1kab\n, 2", "select ? ?" + CUT),
+        ("select 1 -- %(')s zq1kab\n, 2", "select ? ?" + CUT),
         ("select 1 -- %(\r)s zq1kab\n, 2", "select ? ?" + CUT),
         ("select $$x%($$a)s zq1kab$$", "select ?" + CUT),
         # A name inside a token that holds a delimiter: the readings end the token apart.
@@ -964,6 +965,7 @@ PAD = "select 1 " + "x" * MAX_INPUT_CHARS
         "insert into t values (1), (2",
         "insert into t values (1), (1), (2",
         "select x from t where (a, b) in ((1, 2), (3",
+        "select x from t where id in (1, 2, (3",
     ],
 )
 def test_FP_39_semicolon_ends_list_before_cut(opened: str) -> None:

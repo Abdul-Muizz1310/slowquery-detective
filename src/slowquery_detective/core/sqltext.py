@@ -17,7 +17,9 @@ kinds of input fail safe: the token runs to the end of the input, becomes
   ``%(name)s`` glued to an identifier character; ``:name`` glued to ``$``; a
   ``%s`` or ``%(name)s`` next to a quote-delimited string, after a bare ``$``
   or ``$tag``, after ``$`` inside a dollar-quoted body, or inside an ``E``
-  string, where a value bound by the driver moves a boundary.
+  string, where a value bound by the driver moves a boundary; a ``%(name)s``
+  whose name holds a token delimiter (spec 6.2.1), because asyncpg sends the
+  name as SQL.
 
 Plain strings follow ``standard_conforming_strings = on`` (rule 12). A NUL
 character is whitespace, and the output never holds a NUL or a lone surrogate,
@@ -30,7 +32,8 @@ input.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from bisect import bisect_left
+from dataclasses import dataclass, field
 from typing import Final, Literal
 
 MAX_INPUT_CHARS: Final = 65_536
@@ -76,14 +79,12 @@ _PREFIXED_QUOTE_RE = re.compile(r"[EeBbXxNn]'|[Uu]&'")
 _STRING_START_RE = re.compile(r"'|[EeBbXxNn]'|[Uu]&'")
 _DOLLAR_TAG_RE = re.compile(rf"\$(?:{_NAME})?\$")
 _DOLLAR_PARAM_RE = re.compile(r"\$[0-9]+")
-_PCT_NAMED_RE = re.compile(r"%\(\w+\)s")
-# Driver placeholders as a pyformat driver finds them: one left-to-right pass in
-# which ``%%`` is a pair (rule 11).
-_DRIVER_RE = re.compile(r"%%|%\(\w+\)s|%s")
-# A driver placeholder directly after ``$`` or ``$tag``: a bound ``$1`` would
-# open or close a dollar quote. The ``%`` follows ``$`` or a name character, so
-# it never is the second half of a ``%%`` pair.
-_DOLLAR_DRIVER_RE = re.compile(rf"\$(?:{_NAME})?(?:%s|%\(\w+\)s)")
+# ``$`` or ``$tag`` directly before a ``%``: when that ``%`` starts a driver
+# placeholder, a bound ``$1`` would open or close a dollar quote.
+_DOLLAR_PERCENT_RE = re.compile(rf"\$(?:{_NAME})?(?=%)")
+# What starts or ends a token when the server reads a pyformat name as SQL.
+_DELIMITER_RE = re.compile(r"['\"$]|--|/\*|\*/")
+_LINE_BREAK_RE = re.compile(r"[\n\r]")
 _OP_CHARS: Final = "+-*/<>=~!@#%^&|`?"
 _OP_RUN_RE = re.compile(r"[-+*/<>=~!@#%^&|`?]+")
 # A run holding one of these keeps its trailing sign; otherwise the sign splits off.
@@ -129,6 +130,58 @@ class Normalized:
     text: str
     truncated: bool
     multi_statement: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Driver:
+    """The placeholders a pyformat driver finds in one input (spec 6.2, rule 11, and 6.2.1).
+
+    ``moving`` holds the placeholders whose name holds a token delimiter, and
+    ``broken`` those whose name holds a line break. The lists are ascending.
+    """
+
+    ends: dict[int, int] = field(default_factory=dict)  # start -> the index after it
+    starts: list[int] = field(default_factory=list)
+    moving: list[int] = field(default_factory=list)
+    broken: list[int] = field(default_factory=list)
+
+
+def _starts_within(starts: list[int], a: int, b: int) -> bool:
+    """True when one of the ascending ``starts`` lies in ``[a, b)``."""
+    k = bisect_left(starts, a)
+    return k < len(starts) and starts[k] < b
+
+
+def _driver_placeholders(s: str) -> _Driver:
+    """Find every ``%s`` and ``%(name)s`` as a pyformat driver does: one pass, ``%%`` is a pair.
+
+    A name is any run of characters but ``)``. ``close`` is the next ``)``; it is
+    kept from one ``%(`` to the next, so the pass is linear (spec 6.2.1, item 1).
+    """
+    found = _Driver()
+    close = 0
+    i = s.find("%")
+    while i >= 0:
+        end = i + 1
+        if s.startswith("%", end):
+            end += 1
+        elif s.startswith("s", end):
+            end += 1
+            found.ends[i] = end
+            found.starts.append(i)
+        elif s.startswith("(", end):
+            if 0 <= close < end:
+                close = s.find(")", end)  # -1 from here on when no `)` is left
+            if close >= 0 and s.startswith("s", close + 1):
+                if _DELIMITER_RE.search(s, end + 1, close):
+                    found.moving.append(i)
+                if _LINE_BREAK_RE.search(s, end + 1, close):
+                    found.broken.append(i)
+                end = close + 2
+                found.ends[i] = end
+                found.starts.append(i)
+        i = s.find("%", end)
+    return found
 
 
 def _scan_quoted(s: str, i: int, quote: str, backslash: bool) -> int:
@@ -193,28 +246,25 @@ def _fuse_points(s: str, j: int) -> tuple[int, int]:
     return j, (k if newline else j)
 
 
-def _holds_driver_placeholder(s: str, start: int, end: int) -> bool:
-    """True when ``s[start:end]`` holds a ``%s`` or ``%(name)s`` as a pyformat driver reads it."""
-    return any(m.group() != "%%" for m in _DRIVER_RE.finditer(s, start, end))
-
-
-def _scan_string(s: str, i: int, backslash: bool) -> int:
+def _scan_string(s: str, i: int, backslash: bool, driver: _Driver) -> int:
     """Return the index after a quoted string and its continuations.
 
-    Returns ``-1`` when the string is unterminated. In an ``E`` string
-    (``backslash`` set), a driver placeholder in any segment returns ``_FAIL``:
-    a bound value next to a backslash moves the end of the string (rule 11).
+    Returns ``-1`` when the string is unterminated. Returns ``_FAIL`` when a
+    bound value moves the end of the string: a driver placeholder in any segment
+    of an ``E`` string (``backslash`` set), next to a backslash (rule 11); in any
+    string, a name that holds a delimiter (spec 6.2.1).
     """
+    start = i
     j = _scan_quoted(s, i, "'", backslash)
     while j >= 0:
-        if backslash and _holds_driver_placeholder(s, i + 1, j - 1):
+        if backslash and _starts_within(driver.starts, i + 1, j - 1):
             return _FAIL
         k = _continuation(s, j)
         if k < 0:
             break
         i = k
         j = _scan_quoted(s, k, "'", backslash)
-    return j
+    return _FAIL if _starts_within(driver.moving, start, j) else j
 
 
 def _scan_block_comment(s: str, i: int) -> int:
@@ -237,7 +287,7 @@ def _scan_block_comment(s: str, i: int) -> int:
     return -1
 
 
-def _percent_end(s: str, i: int) -> int:
+def _percent_end(s: str, i: int, driver: _Driver) -> int:
     """For the ``%`` at ``i``, return where its placeholder ends (spec 6.2, rule 11).
 
     Returns ``_FAIL`` for a fail-safe case and ``_NONE`` when the ``%`` is an
@@ -245,39 +295,36 @@ def _percent_end(s: str, i: int) -> int:
     continuation gap, is a fail-safe case: a value bound on the client fuses
     with that string.
     """
-    m = _PCT_NAMED_RE.match(s, i)
-    if m:
-        if _IDENT_CHAR_RE.match(s, m.end()):
+    end = driver.ends.get(i, _NONE)
+    if end == _NONE:
+        return _NONE
+    named = s.startswith("(", i + 1)
+    if named and _starts_within(driver.moving, i, end):
+        return _FAIL  # asyncpg sends the name as SQL, and a token starts or ends in it
+    if _IDENT_CHAR_RE.match(s, end):
+        if named or s[end] in _DIGITS or s[end] == "$" or _PREFIXED_QUOTE_RE.match(s, end):
             return _FAIL
-        end = m.end()
-    elif s.startswith("%s", i):
-        end = i + 2
-        if _IDENT_CHAR_RE.match(s, end):
-            if s[end] in _DIGITS or s[end] == "$" or _PREFIXED_QUOTE_RE.match(s, end):
-                return _FAIL
-            return _NONE
-    else:
         return _NONE
     if s.startswith("'", end) or _continuation(s, end) >= 0:
         return _FAIL
     return end
 
 
-def _operator(s: str, i: int, toks: list[_Tok]) -> int:
+def _operator(s: str, i: int, toks: list[_Tok], driver: _Driver) -> int:
     """Read the operator at ``i`` into ``toks`` and return the index after it (rules 9, 11)."""
     if i + 1 < len(s) and s[i + 1] in _OP_CHARS:
-        return _operator_run(s, i, toks)
+        return _operator_run(s, i, toks, driver)
     c = s[i]
     toks.append((_LIT, "?") if c == "?" else (_OP, c))  # a run of one character
     return i + 1
 
 
-def _operator_run(s: str, i: int, toks: list[_Tok]) -> int:
+def _operator_run(s: str, i: int, toks: list[_Tok], driver: _Driver) -> int:
     """Read the operator run at ``i`` into ``toks`` and return the index after it (rules 9, 11)."""
     m = _OP_RUN_RE.match(s, i)
     run = m.group() if m else s[i]
     if "%" in run or "--" in run or "/*" in run:
-        run, j = _operator_run_slow(s, i)
+        run, j = _operator_run_slow(s, i, driver)
     else:
         j = i + len(run)
     if len(run) < 2:
@@ -291,7 +338,7 @@ def _operator_run(s: str, i: int, toks: list[_Tok]) -> int:
     return j
 
 
-def _operator_run_slow(s: str, i: int) -> tuple[str, int]:
+def _operator_run_slow(s: str, i: int, driver: _Driver) -> tuple[str, int]:
     """Read an operator run that holds ``%``, ``--`` or ``/*``: return its text and end.
 
     The run ends before ``--``, ``/*`` and a ``%`` that starts a placeholder.
@@ -303,7 +350,7 @@ def _operator_run_slow(s: str, i: int) -> tuple[str, int]:
     while j < n and s[j] in _OP_CHARS and not s.startswith(("--", "/*"), j):
         if s.startswith("%%", j):  # the pyformat escape for one percent sign
             step = 2
-        elif s[j] == "%" and _percent_end(s, j) != _NONE:
+        elif s[j] == "%" and _percent_end(s, j, driver) != _NONE:
             break
         else:
             step = 1
@@ -378,6 +425,8 @@ def _tokenize(s: str) -> tuple[list[_Tok], str]:
     word_match = _WORD_RE.match
     brackets: list[str] = []  # open ``(`` and ``[``, innermost last
     fuse = (-1, -1)  # where a placeholder would fuse with the last quote-delimited string
+    driver = _driver_placeholders(s)
+    moving = driver.moving
     n = len(s)
     i = 0
     while i < n:
@@ -389,13 +438,15 @@ def _tokenize(s: str) -> tuple[list[_Tok], str]:
             if end == i + 1 and c in _PREFIX_LETTERS and end < n and s[end] in "'&":
                 low = c.lower()
                 if low in _STRING_PREFIXES and s[end] == "'":
-                    j = _scan_string(s, end, low == "e")
+                    j = _scan_string(s, end, low == "e", driver)
                 elif low == "u" and s.startswith("&'", end):
-                    j = _scan_string(s, end + 1, False)
+                    j = _scan_string(s, end + 1, False, driver)
                 elif low == "u" and s.startswith('&"', end):
                     j = _scan_quoted(s, end + 1, '"', False)
                     if j < 0:
                         return [*toks, (_LIT, "?")], _OPEN
+                    if _starts_within(moving, i, j):
+                        return [*toks, (_LIT, "?")], _FAILSAFE
                     append((_QID, s[i:j]))
                     i = j
                     continue
@@ -425,7 +476,7 @@ def _tokenize(s: str) -> tuple[list[_Tok], str]:
             append((_PUNCT, c))
             i += 1
         elif cls == _C_OP:
-            i = _operator(s, i, toks)
+            i = _operator(s, i, toks, driver)
         elif cls == _C_DIGIT or (cls == _C_DOT and i + 1 < n and s[i + 1] in _DIGITS):
             end = _number_end(s, i)
             if end == _FAIL:
@@ -440,7 +491,9 @@ def _tokenize(s: str) -> tuple[list[_Tok], str]:
                 append(_DOT)
                 i += 1
         elif cls == _C_QUOTE:
-            j = _scan_string(s, i, False)
+            j = _scan_string(s, i, False, driver)
+            if j == _FAIL:
+                return [*toks, (_LIT, "?")], _FAILSAFE
             if j < 0:
                 return [*toks, (_LIT, "?")], _OPEN
             append((_LIT, "?"))
@@ -450,36 +503,43 @@ def _tokenize(s: str) -> tuple[list[_Tok], str]:
             j = _scan_quoted(s, i, '"', False)
             if j < 0:
                 return [*toks, (_LIT, "?")], _OPEN
+            if _starts_within(moving, i, j):
+                return [*toks, (_LIT, "?")], _FAILSAFE
             append((_QID, s[i:j]))
             i = j
         elif cls == _C_DASH:
             if s.startswith("--", i):
                 m = _LINE_COMMENT_RE.match(s, i)
-                i = m.end() if m else n
+                j = m.end() if m else n
+                if _starts_within(moving, i, j) or _starts_within(driver.broken, i, j):
+                    return [*toks, (_LIT, "?")], _FAILSAFE
+                i = j
             else:
-                i = _operator(s, i, toks)
+                i = _operator(s, i, toks, driver)
         elif cls == _C_SLASH:
             if s.startswith("/*", i):
                 j = _scan_block_comment(s, i)
                 if j < 0:
                     return [*toks, (_LIT, "?")], _OPEN
+                if _starts_within(moving, i, j):
+                    return [*toks, (_LIT, "?")], _FAILSAFE
                 i = j
             else:
-                i = _operator(s, i, toks)
+                i = _operator(s, i, toks, driver)
         elif cls == _C_COLON:
             tok, i = _colon(s, i, brackets)
             if i == _FAIL:
                 return [*toks, tok], _FAILSAFE
             append(tok)
         elif cls == _C_PERCENT:
-            end = _percent_end(s, i)
+            end = _percent_end(s, i, driver)
             if end == _FAIL or (end >= 0 and i in fuse):  # a bound value fuses with a string
                 return [*toks, (_LIT, "?")], _FAILSAFE
             if end >= 0:
                 append((_LIT, "?"))
                 i = end
             else:
-                i = _operator(s, i, toks)
+                i = _operator(s, i, toks, driver)
         else:  # _C_DOLLAR
             m = _DOLLAR_PARAM_RE.match(s, i)
             if m:
@@ -491,12 +551,15 @@ def _tokenize(s: str) -> tuple[list[_Tok], str]:
                 close = s.find(m.group(), m.end())
                 if close < 0:
                     return [*toks, (_LIT, "?")], _OPEN
-                if _DOLLAR_DRIVER_RE.search(s, m.end(), close):  # a bound $1 closes the body early
+                if _starts_within(moving, i, close) or any(
+                    p.end() in driver.ends for p in _DOLLAR_PERCENT_RE.finditer(s, m.end(), close)
+                ):  # a bound $1 closes the body early
                     return [*toks, (_LIT, "?")], _FAILSAFE
                 append((_LIT, "?"))
                 i = close + len(m.group())
                 continue
-            if _DOLLAR_DRIVER_RE.match(s, i):  # `$` + a bound $1 opens a dollar quote
+            m = _DOLLAR_PERCENT_RE.match(s, i)
+            if m and m.end() in driver.ends:  # `$` + a bound $1 opens a dollar quote
                 return [*toks, (_LIT, "?")], _FAILSAFE
             append((_PUNCT, "$"))
             i += 1
@@ -771,8 +834,12 @@ def _set_statement_value(toks: list[_Tok], i: int, end: int) -> int:
     return next((k + 1 for k in range(i + 1, end) if toks[k] in _TO_OR_EQUALS), -1)
 
 
-def _scrub_statement(toks: list[_Tok], i: int, end: int, out: list[_Tok]) -> None:
-    """Copy the statement ``toks[i:end]`` to ``out`` with its configuration values as ``?`` (rule 10)."""
+def _scrub_statement(toks: list[_Tok], i: int, end: int, out: list[_Tok]) -> int:
+    """Copy the statement ``toks[i:end]`` to ``out`` with its configuration values as ``?`` (rule 10).
+
+    Returns where the next statement starts: ``end``, or the index after ``BEGIN
+    ATOMIC``, because the body's first statement is read as its own (spec 6.2.1).
+    """
     head = [t[1] if t[0] == _WORD else "" for t in toks[i : min(i + 4, end)]] + [""] * 4
     scope, after_name = _clause_scope(head)
     v = -1
@@ -783,23 +850,23 @@ def _scrub_statement(toks: list[_Tok], i: int, end: int, out: list[_Tok]) -> Non
             if toks[k] == _SET and (v := _clause_value(toks, k, end)[0]) >= 0:
                 break
     elif scope == "list":
-        _scrub_routine(toks, i, i + after_name, end, out)
-        return
+        return _scrub_routine(toks, i, i + after_name, end, out)
     if v >= 0:
         out.extend(toks[i:v])
         out.append((_LIT, "?"))
     else:
         out.extend(toks[i:end])
+    return end
 
 
-def _scrub_routine(toks: list[_Tok], i: int, start: int, end: int, out: list[_Tok]) -> None:
+def _scrub_routine(toks: list[_Tok], i: int, start: int, end: int, out: list[_Tok]) -> int:
     """Copy a routine statement, each ``SET`` clause value written as one ``?`` (rule 10).
 
     A clause counts only at parenthesis depth 0, and the search stops at
     ``BEGIN ATOMIC`` at depth 0. After a value the next token must end the
     statement or be a routine-option word; otherwise the value did not end
     where it seemed to, and the rest of the statement becomes the value (fail
-    closed).
+    closed). Returns the index after ``BEGIN ATOMIC``, else ``end``.
     """
     k = start
     copied = i
@@ -812,6 +879,7 @@ def _scrub_routine(toks: list[_Tok], i: int, start: int, end: int, out: list[_To
             depth = max(depth - 1, 0)
         elif depth == 0:
             if tok == (_WORD, "begin") and k + 1 < end and toks[k + 1] == (_WORD, "atomic"):
+                end = k + 2
                 break
             if tok == _SET:
                 v, time_zone = _clause_value(toks, k, end)
@@ -821,11 +889,12 @@ def _scrub_routine(toks: list[_Tok], i: int, start: int, end: int, out: list[_To
                     out.append((_LIT, "?"))
                     nxt = toks[value_end] if value_end < end else None
                     if nxt is not None and not (nxt[0] == _WORD and nxt[1] in _ROUTINE_OPTIONS):
-                        return  # fail closed: the rest of the statement joins the value
+                        return end  # fail closed: the rest of the statement joins the value
                     copied = k = value_end
                     continue
         k += 1
     out.extend(toks[copied:end])
+    return end
 
 
 def _scrub_set_values(toks: list[_Tok]) -> list[_Tok]:
@@ -840,7 +909,8 @@ def _scrub_set_values(toks: list[_Tok]) -> list[_Tok]:
             end = toks.index(_SEMI, i)
         except ValueError:
             end = n
-        _scrub_statement(toks, i, end, out)
+        while i < end:
+            i = _scrub_statement(toks, i, end, out)
         out.extend(toks[end : end + 1])
         i = end + 1
     return out
@@ -964,13 +1034,17 @@ def _collapse(toks: list[_Tok], cut: bool) -> list[_Tok]:
     """Collapse ``in(..)``, ``array[..]`` and ``values`` lists (C1 to C4).
 
     With ``cut`` set, the input was cut at the length cap, and a list that the
-    cut leaves open collapses too (C4); the text ends there.
+    cut leaves open collapses too (C4); the text ends there. The cut falls inside
+    a list only when nothing after its last complete item is a comma at the
+    list's own depth or a ``;``: a ``;`` ends the statement, so a list that is
+    still open there was never closed (spec 6.2.1, item 2).
     """
     heads = [k for k, (kind, text) in enumerate(toks) if text in _COLLAPSE_HEADS and kind == _WORD]
     if not heads:
         return toks
     out: list[_Tok] = []
     close = _close_index(toks) if cut else []
+    last_semi = max((k for k, tok in enumerate(toks) if tok == _SEMI), default=-1) if cut else -1
     n = len(toks)
     i = 0  # toks[:i] are done
     for h in heads:
@@ -998,6 +1072,7 @@ def _collapse(toks: list[_Tok], cut: bool) -> list[_Tok]:
                 and not closed
                 and uniform
                 and close[h + 1] < 0
+                and last_semi < stop
                 and _no_top_level_comma(toks, stop, close)
             ):
                 out.extend(toks[h : h + 2])
@@ -1006,8 +1081,10 @@ def _collapse(toks: list[_Tok], cut: bool) -> list[_Tok]:
         elif tok == (_WORD, "values") and opener == (_PUNCT, "("):
             items, rest = _read_rows(toks, h + 1)
             if items and _same_rows(toks, items):
-                if cut and (
-                    rest == n or (rest >= 0 and toks[rest] == (_PUNCT, "(") and close[rest] < 0)
+                if (
+                    cut
+                    and last_semi < rest
+                    and (rest == n or (toks[rest] == (_PUNCT, "(") and close[rest] < 0))
                 ):
                     out.append(tok)
                     out.extend(toks[items[0][0] : items[0][1]])

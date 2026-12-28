@@ -3,10 +3,13 @@
 ``t(n)`` is the minimum over cold calls at ``n`` characters. Each doubling meets
 ``t(2n) <= 2.5 * t(n) + 25 ms``, and 64 KiB returns within 1,000 ms. The
 allowance absorbs a scheduling stall; a quadratic cost still breaks the rule.
+A trace function (coverage) is paused while a call is timed, because its cost per
+line is not the library's.
 """
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Callable
 
@@ -23,9 +26,14 @@ def broken_bounds(
         assert len(piece) == size
         times = []
         for _ in range(calls):
-            start = time.perf_counter()
-            run(piece)
-            times.append(time.perf_counter() - start)
+            tracer = sys.gettrace()
+            sys.settrace(None)
+            try:
+                start = time.perf_counter()
+                run(piece)
+                times.append(time.perf_counter() - start)
+            finally:
+                sys.settrace(tracer)
         best.append(min(times))
     broken = [
         f"t({2 * n}) = {after * 1e3:.0f} ms against t({n}) = {before * 1e3:.0f} ms"
