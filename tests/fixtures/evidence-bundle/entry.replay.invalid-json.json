@@ -1,0 +1,7 @@
+{
+  "case": null,
+  "function": "slowquery_detective.core.replay_json",
+  "input": "{\"sql\": ",
+  "output": "{\"api\":1,\"error\":{\"message\":\"input is not valid JSON: unexpected end of text\",\"source\":null},\"fingerprint\":null,\"ok\":false,\"rule_findings\":null}",
+  "parity_sha256": null
+}

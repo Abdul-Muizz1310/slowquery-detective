@@ -1,0 +1,179 @@
+{
+  "built_at": "2026-12-06T14:03:09Z",
+  "ci_run_url": "https://github.com/Abdul-Muizz1310/feathers/actions/runs/1000000001",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "engine_settings": {},
+  "engines": {
+    "jinja2": "3.1.5",
+    "pydantic": "2.12.5",
+    "pyyaml": "6.0.3",
+    "typer": "0.29.3"
+  },
+  "files": [
+    {
+      "bytes": 237,
+      "media_type": "application/zip",
+      "path": "feathers_cli-0.3.0rc1-py3-none-any.whl",
+      "sha256": "596321c52e2f829930929cb47866e6aacf383f8847228a543c877f4dd3efb883"
+    }
+  ],
+  "machine": {
+    "cores": 4,
+    "cpu_model": "AMD EPYC 7763 64-Core Processor",
+    "label": "ubuntu24-20261124.1, 4 logical CPUs",
+    "memory_mb": 15990,
+    "os": "Linux-6.11.0-azure-x86_64-with-glibc2.39",
+    "runner_image": "ubuntu24-20261124.1"
+  },
+  "package": "feathers-cli",
+  "payload": {
+    "add_fence": {
+      "added": 1,
+      "after": "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n# feathers: begin hand-written module\ndef audit_note() -> str:\n    \"\"\"Hand-written helper kept across feathers runs.\"\"\"\n    return \"kept\"\n# feathers: end hand-written module\n\n\n@router.get(\"/users\")\nasync def list_users() -> list[dict[str, str]]:\n    return []\n\n\n@router.get(\"/users/{id}/audit\")\nasync def audit(id: int) -> dict[str, str]:\n    return {}\n",
+      "before": "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n# feathers: begin hand-written module\ndef audit_note() -> str:\n    \"\"\"Hand-written helper kept across feathers runs.\"\"\"\n    return \"kept\"\n# feathers: end hand-written module\n\n\n@router.get(\"/users\")\nasync def list_users() -> list[dict[str, str]]:\n    return []\n",
+      "fence_intact": true,
+      "rerun": {
+        "added": 0,
+        "tree_sha256_equal": true,
+        "unchanged": 3
+      },
+      "router_path": "src/hello_users/api/routers/users.py",
+      "schema_yaml": "service:\n  name: hello_users\nmodels:\n  - name: User\n    fields:\n      - { name: email, type: str }\nendpoints:\n  - { method: GET, path: \"/users\", handler: users.list, auth: viewer }\n  - { method: GET, path: \"/users/{id}/audit\", handler: users.audit, auth: admin }\n",
+      "unchanged": 2,
+      "unified_diff": "--- a/src/hello_users/api/routers/users.py\n+++ b/src/hello_users/api/routers/users.py\n@@ -12,3 +12,8 @@\n @router.get(\"/users\")\n async def list_users() -> list[dict[str, str]]:\n     return []\n+\n+\n+@router.get(\"/users/{id}/audit\")\n+async def audit(id: int) -> dict[str, str]:\n+    return {}\n"
+    },
+    "examples": [
+      {
+        "file_count": 3,
+        "file_map": {
+          "alembic.ini": "[alembic]\nscript_location = alembic\n",
+          "alembic/env.py": "from alembic import context\n\nconfig = context.config\n",
+          "src/hello_users/api/routers/users.py": "from fastapi import APIRouter\n\nrouter = APIRouter()\n\n# feathers: begin hand-written module\n# feathers: end hand-written module\n\n\n@router.get(\"/users\")\nasync def list_users() -> list[dict[str, str]]:\n    return []\n"
+        },
+        "gates": {
+          "mypy": {
+            "command": ["uv","run","mypy"],
+            "duration_us": 4100000,
+            "exit_code": 0,
+            "files_checked": 3
+          },
+          "pytest": {
+            "command": ["uv","run","pytest","-q","-p","no:cacheprovider"],
+            "duration_us": 2300000,
+            "errors": 0,
+            "exit_code": 0,
+            "failed": 0,
+            "passed": 9,
+            "skipped": 0
+          },
+          "ruff_check": {
+            "command": ["uv","run","ruff","check","."],
+            "duration_us": 210000,
+            "exit_code": 0
+          },
+          "ruff_format": {
+            "command": ["uv","run","ruff","format","--check","."],
+            "duration_us": 150000,
+            "exit_code": 0
+          }
+        },
+        "golden_sha256": "ac48f32ff18050ef65376cb68873e9486c7ed8308a9b3fe2b7e83ad81bf691d4",
+        "identical": true,
+        "manifest": "d3c29fb4aa42a497defb486d65c5252cc9b63852484d6fcd7f5f7ed4be521b1a  alembic.ini\ncaddbc97a9a7444ae50f0ea4dda8589db88b9e5aadd3ae416f9138389f9ddbcf  alembic/env.py\n5f33c74d94daea8218290e16363d4475508b2ff93bd773958a8f324c936510b3  src/hello_users/api/routers/users.py\n",
+        "name": "users",
+        "python_lines": 14,
+        "schema_sha256": "735f8b1ed7d76a0ca8d0be120125ad39140ed133f1c52b75435ba7bbaab21e2d",
+        "schema_yaml": "service:\n  name: hello_users\nmodels:\n  - name: User\n    fields:\n      - { name: email, type: str }\nendpoints:\n  - { method: GET, path: \"/users\", handler: users.list, auth: viewer }\n",
+        "second_run_tree_sha256": "ac48f32ff18050ef65376cb68873e9486c7ed8308a9b3fe2b7e83ad81bf691d4",
+        "tree_sha256": "ac48f32ff18050ef65376cb68873e9486c7ed8308a9b3fe2b7e83ad81bf691d4"
+      },
+      {
+        "file_count": 2,
+        "file_map": {
+          "pyproject.toml": "[project]\nname = \"kitchen-sink\"\nversion = \"0.1.0\"\n",
+          "src/kitchen_sink/__init__.py": "\"\"\"kitchen_sink service.\"\"\"\n"
+        },
+        "gates": {
+          "mypy": {
+            "command": ["uv","run","mypy"],
+            "duration_us": 4100000,
+            "exit_code": 0,
+            "files_checked": 3
+          },
+          "pytest": {
+            "command": ["uv","run","pytest","-q","-p","no:cacheprovider"],
+            "duration_us": 2300000,
+            "errors": 0,
+            "exit_code": 0,
+            "failed": 0,
+            "passed": 9,
+            "skipped": 0
+          },
+          "ruff_check": {
+            "command": ["uv","run","ruff","check","."],
+            "duration_us": 210000,
+            "exit_code": 0
+          },
+          "ruff_format": {
+            "command": ["uv","run","ruff","format","--check","."],
+            "duration_us": 150000,
+            "exit_code": 0
+          }
+        },
+        "golden_sha256": "eecac613af647945273b86986c1f28450810dcd30f3bd3b5c2e103306603429c",
+        "identical": true,
+        "manifest": "785c504f4a8a57101c76e1edc50b8fb698fd59883934ecaf9c0531a950eeffb3  pyproject.toml\n6256eb56134a41a6046dbb685ee0a023037461033d39c92a45d4b8702de341f3  src/kitchen_sink/__init__.py\n",
+        "name": "kitchen",
+        "python_lines": 1,
+        "schema_sha256": "220f600bea3403d2bc45069604f4fbbfb840c41fed2d9e8499dd84a16b807425",
+        "schema_yaml": "service:\n  name: kitchen_sink\nmodels:\n  - name: Widget\n    audit: true\n    fields:\n      - { name: label, type: str }\n",
+        "second_run_tree_sha256": "eecac613af647945273b86986c1f28450810dcd30f3bd3b5c2e103306603429c",
+        "tree_sha256": "eecac613af647945273b86986c1f28450810dcd30f3bd3b5c2e103306603429c"
+      }
+    ],
+    "feathers_version": "0.3.0rc1",
+    "kind": "feathers",
+    "postgres": {
+      "covers": [
+        "alembic_upgrade",
+        "crud",
+        "soft_delete_404",
+        "keyset_pagination"
+      ],
+      "driver": "asyncpg 0.31.0",
+      "exit_code": 0,
+      "failed": 0,
+      "passed": 12,
+      "postgres_version": "17.2",
+      "skipped": 0
+    },
+    "rejections": [
+      {
+        "exit_code": 1,
+        "files_written": 0,
+        "message": "models[0].name: must match ^[A-Z][A-Za-z0-9]*$ (in schema.yaml)",
+        "name": "traversal",
+        "schema_yaml": "service:\n  name: hello_users\nmodels:\n  - name: ../../../../ESCAPED\n    fields:\n      - { name: email, type: str }\nendpoints:\n  - { method: GET, path: \"/users\", handler: users.list, auth: viewer }\n"
+      }
+    ],
+    "timing": {
+      "iterations": 50,
+      "machine_label": "ubuntu24-20261124.1, 4 logical CPUs",
+      "median_us": 98000,
+      "operation": "feathers.api.generate_json(kitchen), in process, 3 warmup calls",
+      "p95_us": 121000,
+      "statistic": "median_and_p95"
+    }
+  },
+  "repository": "Abdul-Muizz1310/feathers",
+  "schema": "muizz.showcase/1",
+  "tag": "v0.3.0rc1",
+  "tools": {
+    "mypy": "1.19.1",
+    "pytest": "9.0.2",
+    "python": "3.12.12",
+    "ruff": "0.14.10",
+    "uv": "0.12.19"
+  },
+  "version": "0.3.0rc1"
+}

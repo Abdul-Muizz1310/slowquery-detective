@@ -1,0 +1,7 @@
+{
+  "case": "n_plus_one",
+  "function": "slowquery_detective.core.replay_json",
+  "input": "{\"catalog_facts\":{\"functions\":[],\"relations\":[]},\"plan\":null,\"request_calls\":25,\"sql\":\"SELECT id, total_cents FROM lab.orders WHERE customer_id = $1\"}",
+  "output": "{\"api\":1,\"error\":null,\"fingerprint\":{\"canonical_sql\":\"select id, total_cents from lab.orders where customer_id = $1\",\"id\":\"3d4e5f6071829304\",\"scheme\":2},\"ok\":true,\"rule_findings\":[{\"confidence\":\"0.8\",\"index\":null,\"kind\":\"rewrite\",\"rationale\":\"n_plus_one on lab.orders\",\"rule_name\":\"n_plus_one\",\"source\":\"rules\"}]}",
+  "parity_sha256": "17ab15a0e9236818e25fd3879db113ceee174cfc6e584b39836799ce476c60f0"
+}

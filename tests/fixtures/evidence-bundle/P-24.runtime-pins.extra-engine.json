@@ -1,0 +1,9 @@
+{
+  "engines": {
+    "jinja2": "3.1.6",
+    "pydantic": "2.12.5",
+    "pyyaml": "6.0.3",
+    "typer": "0.29.3"
+  },
+  "pyodide": "314.0.8"
+}

@@ -1,0 +1,7 @@
+{
+  "case": "honest_refusal",
+  "function": "slowquery_detective.core.replay_json",
+  "input": "{\"catalog_facts\":{\"functions\":[],\"relations\":[{\"columns\":[{\"n_distinct\":\"50000.0\",\"name\":\"customer_id\",\"type\":\"bigint\"},{\"n_distinct\":\"4.0\",\"name\":\"status\",\"type\":\"text\"},{\"n_distinct\":\"-1.0\",\"name\":\"created_at\",\"type\":\"timestamp with time zone\"}],\"indexes\":[{\"keys\":[\"id\"],\"method\":\"btree\",\"name\":\"orders_pkey\",\"partial\":false,\"unique\":true,\"valid\":true}],\"name\":\"orders\",\"relpages\":4167,\"reltuples\":\"500000.0\",\"schema_name\":\"lab\"}]},\"plan\":{\"Plan\":{\"Alias\":\"orders\",\"Filter\":\"(status = $1)\",\"Node Type\":\"Seq Scan\",\"Plan Rows\":20000,\"Plan Width\":40,\"Relation Name\":\"orders\",\"Schema\":\"lab\",\"Startup Cost\":\"0.0\",\"Total Cost\":\"9375.0\"}},\"request_calls\":null,\"sql\":\"SELECT id, total_cents FROM lab.orders WHERE status = $1\"}",
+  "output": "{\"api\":1,\"error\":null,\"fingerprint\":{\"canonical_sql\":\"select id, total_cents from lab.orders where status = $1\",\"id\":\"5f60718293041526\",\"scheme\":2},\"ok\":true,\"rule_findings\":[{\"confidence\":\"0.5\",\"index\":{\"keys\":[{\"column\":\"status\",\"descending\":false,\"function\":null}],\"schema_name\":\"lab\",\"table\":\"orders\"},\"kind\":\"index\",\"rationale\":\"selective_seq_scan on lab.orders\",\"rule_name\":\"selective_seq_scan\",\"source\":\"rules\"}]}",
+  "parity_sha256": "f1f0cef7a36cd4f7a6be4cdceb76b15d79833a9b0627df038a08131d84f28d39"
+}

@@ -1,0 +1,725 @@
+{
+  "built_at": "2026-12-06T14:03:09Z",
+  "ci_run_url": "https://github.com/Abdul-Muizz1310/slowquery-detective/actions/runs/1000000002",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "engine_settings": {
+    "effective_cache_size": "4GB",
+    "jit": "on",
+    "max_parallel_workers_per_gather": "2",
+    "random_page_cost": "4",
+    "work_mem": "4MB"
+  },
+  "engines": {
+    "asyncpg": "0.31.0",
+    "fastapi": "0.136.1",
+    "hypopg": "1.4.1",
+    "postgres": "17.2",
+    "pydantic": "2.12.5",
+    "sqlalchemy": "2.0.48",
+    "sqlglot": "30.38.0"
+  },
+  "files": [
+    {
+      "bytes": 258,
+      "media_type": "application/zip",
+      "path": "slowquery_detective-0.3.0rc1-py3-none-any.whl",
+      "sha256": "d9bafdcb5a3db76daf23d5e1a6086edc837a4d74226bd9df7691e87c829c0de7"
+    }
+  ],
+  "machine": {
+    "cores": 4,
+    "cpu_model": "AMD EPYC 7763 64-Core Processor",
+    "label": "ubuntu24-20261124.1, 4 logical CPUs",
+    "memory_mb": 15990,
+    "os": "Linux-6.11.0-azure-x86_64-with-glibc2.39",
+    "runner_image": "ubuntu24-20261124.1"
+  },
+  "package": "slowquery-detective",
+  "payload": {
+    "cases": [
+      {
+        "catalog_facts": {
+          "functions": [],
+          "relations": [
+            {"columns":[{"n_distinct":"-1.0","name":"email","type":"text"},{"n_distinct":"5.0","name":"country","type":"text"}],"indexes":[{"keys":["id"],"method":"btree","name":"customers_pkey","partial":false,"unique":true,"valid":true}],"name":"customers","relpages":417,"reltuples":"50000.0","schema_name":"lab"}
+          ]
+        },
+        "ddl_executed": true,
+        "demonstrates": "A seq scan emitting 1 of 50,000 rows gets a verified index on email.",
+        "est_cost_after_real_index": "8.3",
+        "findings": [
+          {
+            "confidence": "0.9",
+            "first_seen": "2026-12-06T14:03:09Z",
+            "kind": "index",
+            "last_confirmed_at": "2026-12-06T14:03:09Z",
+            "origin": "plan",
+            "rationale": "selective_seq_scan finding",
+            "rule_name": "selective_seq_scan",
+            "source": "rules",
+            "sql": "CREATE INDEX CONCURRENTLY ix_customers_fixture ON lab.customers (...)",
+            "verification": {"est_cost_after":"8.3","est_cost_before":"1042.0","reason":null,"status":"verified"}
+          }
+        ],
+        "fingerprint": {
+          "canonical_sql": "select id, email, created_at from lab.customers where email = $1",
+          "id": "0a1b2c3d4e5f6071",
+          "scheme": 2
+        },
+        "hypopg": {
+          "est_cost_after": "8.3",
+          "est_cost_before": "1042.0",
+          "finding_index": 0,
+          "used_index": true,
+          "version": "1.4.1"
+        },
+        "id": "selective_seq_scan",
+        "parameters": [
+          {
+            "pg_type": "text",
+            "position": 1,
+            "synthetic": true,
+            "value": "c4242@lab.test"
+          }
+        ],
+        "plan_after_create_index": {
+          "Plan": {
+            "Alias": "customers",
+            "Index Name": "ix_customers_fixture",
+            "Node Type": "Index Scan",
+            "Plan Rows": 1,
+            "Plan Width": 40,
+            "Relation Name": "customers",
+            "Schema": "lab",
+            "Startup Cost": "0.0",
+            "Total Cost": "8.3"
+          }
+        },
+        "plan_before": {
+          "Plan": {
+            "Alias": "customers",
+            "Filter": "(x = $1)",
+            "Node Type": "Seq Scan",
+            "Plan Rows": 1,
+            "Plan Width": 40,
+            "Relation Name": "customers",
+            "Schema": "lab",
+            "Startup Cost": "0.0",
+            "Total Cost": "1042.0"
+          }
+        },
+        "request": null,
+        "rows": {
+          "lab.customers": 50000,
+          "lab.orders": 500000
+        },
+        "rule_findings": [
+          {
+            "confidence": "0.9",
+            "index": {"keys":[{"column":"email","descending":false,"function":null}],"schema_name":"lab","table":"customers"},
+            "kind": "index",
+            "rationale": "selective_seq_scan on lab.customers",
+            "rule_name": "selective_seq_scan",
+            "source": "rules"
+          }
+        ],
+        "sql": "SELECT id, email, created_at FROM lab.customers WHERE email = $1",
+        "timings": {
+          "after_us": {
+            "median_us": 4100,
+            "p95_us": 5200
+          },
+          "before_us": {
+            "median_us": 4100,
+            "p95_us": 5200
+          },
+          "method": {
+            "client": "asyncpg 0.31.0",
+            "runs": 30,
+            "statistic": "median and p95 of client wall time",
+            "warmup": 3
+          }
+        },
+        "title": "Selective sequential scan"
+      },
+      {
+        "catalog_facts": {
+          "functions": [],
+          "relations": [
+            {"columns":[{"n_distinct":"50000.0","name":"customer_id","type":"bigint"},{"n_distinct":"4.0","name":"status","type":"text"},{"n_distinct":"-1.0","name":"created_at","type":"timestamp with time zone"}],"indexes":[{"keys":["id"],"method":"btree","name":"orders_pkey","partial":false,"unique":true,"valid":true}],"name":"orders","relpages":4167,"reltuples":"500000.0","schema_name":"lab"}
+          ]
+        },
+        "ddl_executed": true,
+        "demonstrates": "Equality keys then the sort key form one verified composite index.",
+        "est_cost_after_real_index": "12.4",
+        "findings": [
+          {
+            "confidence": "0.9",
+            "first_seen": "2026-12-06T14:03:09Z",
+            "kind": "index",
+            "last_confirmed_at": "2026-12-06T14:03:09Z",
+            "origin": "plan",
+            "rationale": "sort_without_index finding",
+            "rule_name": "sort_without_index",
+            "source": "rules",
+            "sql": "CREATE INDEX CONCURRENTLY ix_orders_fixture ON lab.orders (...)",
+            "verification": {"est_cost_after":"12.4","est_cost_before":"9810.0","reason":null,"status":"verified"}
+          }
+        ],
+        "fingerprint": {
+          "canonical_sql": "select id, total_cents, created_at from lab.orders where customer_id = $1 and status = $2 order by created_at desc limit 20",
+          "id": "1b2c3d4e5f607182",
+          "scheme": 2
+        },
+        "hypopg": {
+          "est_cost_after": "12.4",
+          "est_cost_before": "9810.0",
+          "finding_index": 0,
+          "used_index": true,
+          "version": "1.4.1"
+        },
+        "id": "composite",
+        "parameters": [
+          {
+            "pg_type": "int8",
+            "position": 1,
+            "synthetic": true,
+            "value": "4242"
+          },
+          {
+            "pg_type": "text",
+            "position": 2,
+            "synthetic": true,
+            "value": "paid"
+          }
+        ],
+        "plan_after_create_index": {
+          "Plan": {
+            "Alias": "orders",
+            "Index Name": "ix_orders_fixture",
+            "Node Type": "Index Scan",
+            "Plan Rows": 1,
+            "Plan Width": 40,
+            "Relation Name": "orders",
+            "Schema": "lab",
+            "Startup Cost": "0.0",
+            "Total Cost": "12.4"
+          }
+        },
+        "plan_before": {
+          "Plan": {
+            "Alias": "orders",
+            "Filter": "(x = $1)",
+            "Node Type": "Seq Scan",
+            "Plan Rows": 1,
+            "Plan Width": 40,
+            "Relation Name": "orders",
+            "Schema": "lab",
+            "Startup Cost": "0.0",
+            "Total Cost": "9810.0"
+          }
+        },
+        "request": null,
+        "rows": {
+          "lab.customers": 50000,
+          "lab.orders": 500000
+        },
+        "rule_findings": [
+          {
+            "confidence": "0.9",
+            "index": {"keys":[{"column":"customer_id","descending":false,"function":null},{"column":"status","descending":false,"function":null},{"column":"created_at","descending":true,"function":null}],"schema_name":"lab","table":"orders"},
+            "kind": "index",
+            "rationale": "sort_without_index on lab.orders",
+            "rule_name": "sort_without_index",
+            "source": "rules"
+          }
+        ],
+        "sql": "SELECT id, total_cents, created_at FROM lab.orders WHERE customer_id = $1 AND status = $2 ORDER BY created_at DESC LIMIT 20",
+        "timings": {
+          "after_us": {
+            "median_us": 180,
+            "p95_us": 260
+          },
+          "before_us": {
+            "median_us": 4100,
+            "p95_us": 5200
+          },
+          "method": {
+            "client": "asyncpg 0.31.0",
+            "runs": 30,
+            "statistic": "median and p95 of client wall time",
+            "warmup": 3
+          }
+        },
+        "title": "Composite candidate"
+      },
+      {
+        "catalog_facts": {
+          "functions": [],
+          "relations": [
+            {"columns":[{"n_distinct":"-1.0","name":"email","type":"text"},{"n_distinct":"5.0","name":"country","type":"text"}],"indexes":[{"keys":["id"],"method":"btree","name":"customers_pkey","partial":false,"unique":true,"valid":true}],"name":"customers","relpages":417,"reltuples":"50000.0","schema_name":"lab"},
+            {"columns":[{"n_distinct":"50000.0","name":"customer_id","type":"bigint"},{"n_distinct":"4.0","name":"status","type":"text"},{"n_distinct":"-1.0","name":"created_at","type":"timestamp with time zone"}],"indexes":[{"keys":["id"],"method":"btree","name":"orders_pkey","partial":false,"unique":true,"valid":true}],"name":"orders","relpages":4167,"reltuples":"500000.0","schema_name":"lab"}
+          ]
+        },
+        "ddl_executed": true,
+        "demonstrates": "The hash join key gets a verified index; the country candidate is refused for low selectivity.",
+        "est_cost_after_real_index": "1310.0",
+        "findings": [
+          {
+            "confidence": "0.9",
+            "first_seen": "2026-12-06T14:03:09Z",
+            "kind": "index",
+            "last_confirmed_at": "2026-12-06T14:03:09Z",
+            "origin": "plan",
+            "rationale": "join_key_index finding",
+            "rule_name": "join_key_index",
+            "source": "rules",
+            "sql": "CREATE INDEX CONCURRENTLY ix_orders_fixture ON lab.orders (...)",
+            "verification": {"est_cost_after":"1310.0","est_cost_before":"11250.0","reason":null,"status":"verified"}
+          },
+          {
+            "confidence": "0.4",
+            "first_seen": "2026-12-06T14:03:09Z",
+            "kind": "index",
+            "last_confirmed_at": "2026-12-06T14:03:09Z",
+            "origin": "plan",
+            "rationale": "selective_seq_scan finding",
+            "rule_name": "selective_seq_scan",
+            "source": "rules",
+            "sql": "CREATE INDEX CONCURRENTLY ix_customers_country ON lab.customers (country)",
+            "verification": {"est_cost_after":"990.0","est_cost_before":"1042.0","reason":"low_selectivity","status":"unverified"}
+          }
+        ],
+        "fingerprint": {
+          "canonical_sql": "select o.id, o.total_cents from lab.customers as c join lab.orders as o on o.customer_id = c.id where c.country = $1",
+          "id": "2c3d4e5f60718293",
+          "scheme": 2
+        },
+        "hypopg": {
+          "est_cost_after": "1310.0",
+          "est_cost_before": "11250.0",
+          "finding_index": 0,
+          "used_index": true,
+          "version": "1.4.1"
+        },
+        "id": "join_key",
+        "parameters": [
+          {
+            "pg_type": "text",
+            "position": 1,
+            "synthetic": true,
+            "value": "NZ"
+          }
+        ],
+        "plan_after_create_index": {
+          "Plan": {
+            "Alias": "orders",
+            "Index Name": "ix_orders_fixture",
+            "Node Type": "Index Scan",
+            "Plan Rows": 1,
+            "Plan Width": 40,
+            "Relation Name": "orders",
+            "Schema": "lab",
+            "Startup Cost": "0.0",
+            "Total Cost": "1310.0"
+          }
+        },
+        "plan_before": {
+          "Plan": {
+            "Alias": "orders",
+            "Filter": "(x = $1)",
+            "Node Type": "Seq Scan",
+            "Plan Rows": 1,
+            "Plan Width": 40,
+            "Relation Name": "orders",
+            "Schema": "lab",
+            "Startup Cost": "0.0",
+            "Total Cost": "11250.0"
+          }
+        },
+        "request": null,
+        "rows": {
+          "lab.customers": 50000,
+          "lab.orders": 500000
+        },
+        "rule_findings": [
+          {
+            "confidence": "0.9",
+            "index": {"keys":[{"column":"customer_id","descending":false,"function":null}],"schema_name":"lab","table":"orders"},
+            "kind": "index",
+            "rationale": "join_key_index on lab.orders",
+            "rule_name": "join_key_index",
+            "source": "rules"
+          },
+          {
+            "confidence": "0.4",
+            "index": {"keys":[{"column":"country","descending":false,"function":null}],"schema_name":"lab","table":"customers"},
+            "kind": "index",
+            "rationale": "selective_seq_scan on lab.customers",
+            "rule_name": "selective_seq_scan",
+            "source": "rules"
+          }
+        ],
+        "sql": "SELECT o.id, o.total_cents FROM lab.customers c JOIN lab.orders o ON o.customer_id = c.id WHERE c.country = $1",
+        "timings": {
+          "after_us": {
+            "median_us": 180,
+            "p95_us": 260
+          },
+          "before_us": {
+            "median_us": 4100,
+            "p95_us": 5200
+          },
+          "method": {
+            "client": "asyncpg 0.31.0",
+            "runs": 30,
+            "statistic": "median and p95 of client wall time",
+            "warmup": 3
+          }
+        },
+        "title": "Join key"
+      },
+      {
+        "catalog_facts": {
+          "functions": [],
+          "relations": []
+        },
+        "ddl_executed": false,
+        "demonstrates": "One trusted request runs one statement 25 times.",
+        "est_cost_after_real_index": null,
+        "findings": [
+          {
+            "confidence": "0.8",
+            "first_seen": "2026-12-06T14:03:09Z",
+            "kind": "rewrite",
+            "last_confirmed_at": "2026-12-06T14:03:09Z",
+            "origin": "traffic",
+            "rationale": "n_plus_one finding",
+            "rule_name": "n_plus_one",
+            "source": "rules",
+            "sql": null,
+            "verification": {"est_cost_after":null,"est_cost_before":null,"reason":null,"status":"not_applicable"}
+          }
+        ],
+        "fingerprint": {
+          "canonical_sql": "select id, total_cents from lab.orders where customer_id = $1",
+          "id": "3d4e5f6071829304",
+          "scheme": 2
+        },
+        "hypopg": null,
+        "id": "n_plus_one",
+        "parameters": [
+          {
+            "pg_type": "int8",
+            "position": 1,
+            "synthetic": true,
+            "value": "4242"
+          }
+        ],
+        "plan_after_create_index": null,
+        "plan_before": null,
+        "request": {
+          "calls": 25,
+          "request_label": "lab-request-0001"
+        },
+        "rows": {
+          "lab.customers": 50000,
+          "lab.orders": 500000
+        },
+        "rule_findings": [
+          {
+            "confidence": "0.8",
+            "index": null,
+            "kind": "rewrite",
+            "rationale": "n_plus_one on lab.orders",
+            "rule_name": "n_plus_one",
+            "source": "rules"
+          }
+        ],
+        "sql": "SELECT id, total_cents FROM lab.orders WHERE customer_id = $1",
+        "timings": null,
+        "title": "Per-request N+1"
+      },
+      {
+        "catalog_facts": {
+          "functions": [],
+          "relations": [
+            {"columns":[{"n_distinct":"-1.0","name":"email","type":"text"},{"n_distinct":"5.0","name":"country","type":"text"}],"indexes":[{"keys":["id"],"method":"btree","name":"customers_pkey","partial":false,"unique":true,"valid":true}],"name":"customers","relpages":417,"reltuples":"50000.0","schema_name":"lab"}
+          ]
+        },
+        "ddl_executed": true,
+        "demonstrates": "lower(email) gets a verified expression index after the immutability check.",
+        "est_cost_after_real_index": "8.3",
+        "findings": [
+          {
+            "confidence": "0.9",
+            "first_seen": "2026-12-06T14:03:09Z",
+            "kind": "index",
+            "last_confirmed_at": "2026-12-06T14:03:09Z",
+            "origin": "plan",
+            "rationale": "function_in_where finding",
+            "rule_name": "function_in_where",
+            "source": "rules",
+            "sql": "CREATE INDEX CONCURRENTLY ix_customers_fixture ON lab.customers (...)",
+            "verification": {"est_cost_after":"8.3","est_cost_before":"1167.0","reason":null,"status":"verified"}
+          }
+        ],
+        "fingerprint": {
+          "canonical_sql": "select id from lab.customers where lower(email) = $1",
+          "id": "4e5f607182930415",
+          "scheme": 2
+        },
+        "hypopg": {
+          "est_cost_after": "8.3",
+          "est_cost_before": "1167.0",
+          "finding_index": 0,
+          "used_index": true,
+          "version": "1.4.1"
+        },
+        "id": "function_index",
+        "parameters": [
+          {
+            "pg_type": "text",
+            "position": 1,
+            "synthetic": true,
+            "value": "c4242@lab.test"
+          }
+        ],
+        "plan_after_create_index": {
+          "Plan": {
+            "Alias": "customers",
+            "Index Name": "ix_customers_fixture",
+            "Node Type": "Index Scan",
+            "Plan Rows": 1,
+            "Plan Width": 40,
+            "Relation Name": "customers",
+            "Schema": "lab",
+            "Startup Cost": "0.0",
+            "Total Cost": "8.3"
+          }
+        },
+        "plan_before": {
+          "Plan": {
+            "Alias": "customers",
+            "Filter": "(x = $1)",
+            "Node Type": "Seq Scan",
+            "Plan Rows": 1,
+            "Plan Width": 40,
+            "Relation Name": "customers",
+            "Schema": "lab",
+            "Startup Cost": "0.0",
+            "Total Cost": "1167.0"
+          }
+        },
+        "request": null,
+        "rows": {
+          "lab.customers": 50000,
+          "lab.orders": 500000
+        },
+        "rule_findings": [
+          {
+            "confidence": "0.9",
+            "index": {"keys":[{"column":"email","descending":false,"function":"lower"}],"schema_name":"lab","table":"customers"},
+            "kind": "index",
+            "rationale": "function_in_where on lab.customers",
+            "rule_name": "function_in_where",
+            "source": "rules"
+          }
+        ],
+        "sql": "SELECT id FROM lab.customers WHERE lower(email) = $1",
+        "timings": {
+          "after_us": {
+            "median_us": 180,
+            "p95_us": 260
+          },
+          "before_us": {
+            "median_us": 4100,
+            "p95_us": 5200
+          },
+          "method": {
+            "client": "asyncpg 0.31.0",
+            "runs": 30,
+            "statistic": "median and p95 of client wall time",
+            "warmup": 3
+          }
+        },
+        "title": "Function index"
+      },
+      {
+        "catalog_facts": {
+          "functions": [],
+          "relations": [
+            {"columns":[{"n_distinct":"50000.0","name":"customer_id","type":"bigint"},{"n_distinct":"4.0","name":"status","type":"text"},{"n_distinct":"-1.0","name":"created_at","type":"timestamp with time zone"}],"indexes":[{"keys":["id"],"method":"btree","name":"orders_pkey","partial":false,"unique":true,"valid":true}],"name":"orders","relpages":4167,"reltuples":"500000.0","schema_name":"lab"}
+          ]
+        },
+        "ddl_executed": false,
+        "demonstrates": "A 4 percent filter is refused for low selectivity with both costs shown.",
+        "est_cost_after_real_index": null,
+        "findings": [
+          {
+            "confidence": "0.5",
+            "first_seen": "2026-12-06T14:03:09Z",
+            "kind": "index",
+            "last_confirmed_at": "2026-12-06T14:03:09Z",
+            "origin": "plan",
+            "rationale": "selective_seq_scan finding",
+            "rule_name": "selective_seq_scan",
+            "source": "rules",
+            "sql": "CREATE INDEX CONCURRENTLY ix_orders_status ON lab.orders (status)",
+            "verification": {"est_cost_after":"7100.0","est_cost_before":"9375.0","reason":"low_selectivity","status":"unverified"}
+          }
+        ],
+        "fingerprint": {
+          "canonical_sql": "select id, total_cents from lab.orders where status = $1",
+          "id": "5f60718293041526",
+          "scheme": 2
+        },
+        "hypopg": {
+          "est_cost_after": "7100.0",
+          "est_cost_before": "9375.0",
+          "finding_index": 0,
+          "used_index": true,
+          "version": "1.4.1"
+        },
+        "id": "honest_refusal",
+        "parameters": [
+          {
+            "pg_type": "text",
+            "position": 1,
+            "synthetic": true,
+            "value": "cancelled"
+          }
+        ],
+        "plan_after_create_index": null,
+        "plan_before": {
+          "Plan": {
+            "Alias": "orders",
+            "Filter": "(status = $1)",
+            "Node Type": "Seq Scan",
+            "Plan Rows": 20000,
+            "Plan Width": 40,
+            "Relation Name": "orders",
+            "Schema": "lab",
+            "Startup Cost": "0.0",
+            "Total Cost": "9375.0"
+          }
+        },
+        "request": null,
+        "rows": {
+          "lab.customers": 50000,
+          "lab.orders": 500000
+        },
+        "rule_findings": [
+          {
+            "confidence": "0.5",
+            "index": {"keys":[{"column":"status","descending":false,"function":null}],"schema_name":"lab","table":"orders"},
+            "kind": "index",
+            "rationale": "selective_seq_scan on lab.orders",
+            "rule_name": "selective_seq_scan",
+            "source": "rules"
+          }
+        ],
+        "sql": "SELECT id, total_cents FROM lab.orders WHERE status = $1",
+        "timings": {
+          "after_us": null,
+          "before_us": {
+            "median_us": 4100,
+            "p95_us": 5200
+          },
+          "method": {
+            "client": "asyncpg 0.31.0",
+            "runs": 30,
+            "statistic": "median and p95 of client wall time",
+            "warmup": 3
+          }
+        },
+        "title": "Honest refusal"
+      },
+      {
+        "catalog_facts": {
+          "functions": [],
+          "relations": [
+            {"columns":[{"n_distinct":"-1.0","name":"email","type":"text"},{"n_distinct":"5.0","name":"country","type":"text"}],"indexes":[{"keys":["id"],"method":"btree","name":"customers_pkey","partial":false,"unique":true,"valid":true}],"name":"customers","relpages":417,"reltuples":"50000.0","schema_name":"lab"}
+          ]
+        },
+        "ddl_executed": false,
+        "demonstrates": "A 3-value IN list and this 5-value IN list yield the same fingerprint.id; no rule fires.",
+        "est_cost_after_real_index": null,
+        "findings": [],
+        "fingerprint": {
+          "canonical_sql": "select id from lab.customers where id in (...)",
+          "id": "6071829304152637",
+          "scheme": 2
+        },
+        "hypopg": null,
+        "id": "in_list_collapse",
+        "parameters": [
+          {
+            "pg_type": "int8",
+            "position": 1,
+            "synthetic": true,
+            "value": "4241"
+          },
+          {
+            "pg_type": "int8",
+            "position": 2,
+            "synthetic": true,
+            "value": "4242"
+          },
+          {
+            "pg_type": "int8",
+            "position": 3,
+            "synthetic": true,
+            "value": "4243"
+          },
+          {
+            "pg_type": "int8",
+            "position": 4,
+            "synthetic": true,
+            "value": "4244"
+          },
+          {
+            "pg_type": "int8",
+            "position": 5,
+            "synthetic": true,
+            "value": "4245"
+          }
+        ],
+        "plan_after_create_index": null,
+        "plan_before": {
+          "Plan": {
+            "Alias": "customers",
+            "Index Name": "customers_pkey",
+            "Node Type": "Index Scan",
+            "Plan Rows": 5,
+            "Plan Width": 8,
+            "Relation Name": "customers",
+            "Schema": "lab",
+            "Startup Cost": "0.29",
+            "Total Cost": "21.5"
+          }
+        },
+        "request": null,
+        "rows": {
+          "lab.customers": 50000,
+          "lab.orders": 500000
+        },
+        "rule_findings": [],
+        "sql": "SELECT id FROM lab.customers WHERE id IN ($1, $2, $3, $4, $5)",
+        "timings": null,
+        "title": "IN lists of different lengths share one fingerprint"
+      }
+    ],
+    "kind": "slowquery",
+    "lab_label": "Synthetic lab data. Timings are client wall time on a CI runner against a local container, not production latency.",
+    "library_version": "0.3.0rc1"
+  },
+  "repository": "Abdul-Muizz1310/slowquery-detective",
+  "schema": "muizz.showcase/1",
+  "tag": "v0.3.0rc1",
+  "tools": {
+    "python": "3.12.12",
+    "uv": "0.12.19"
+  },
+  "version": "0.3.0rc1"
+}

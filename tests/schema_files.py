@@ -12,7 +12,11 @@ from typing import Any
 
 import pydantic
 
-PINNED_PYDANTIC = "2.12.5"
+PINNED_PYDANTIC = json.loads(
+    (Path(__file__).resolve().parents[1] / "showcase" / "runtime-pins.json").read_text(
+        encoding="utf-8"
+    )
+)["engines"]["pydantic"]
 
 
 def rendered(schema: dict[str, Any]) -> str:
