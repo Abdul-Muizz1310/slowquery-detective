@@ -124,7 +124,9 @@ async def test_BD_17_a_broken_component_never_reaches_the_host(
         HOST,
         store,
         [BrokenRule() if fault == "rules" else RulesSpy([])],
-        async_boom if fault == "LLM" else None,
+        cast(Any, SimpleNamespace(suggest=async_boom, calls_this_hour=0, calls_per_hour=1))
+        if fault == "LLM"
+        else None,
         service="one",
         engine_factory=lambda *_: cast(AsyncEngine, FakeEngine(delay=0.01)),
     )

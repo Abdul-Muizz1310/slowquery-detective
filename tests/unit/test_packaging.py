@@ -7,6 +7,8 @@ import tomllib
 from importlib import metadata
 from pathlib import Path
 
+from packaging.requirements import Requirement
+
 import slowquery_detective
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,6 +41,20 @@ def test_PK_02_license_is_a_pep639_expression() -> None:
     meta = metadata.metadata("slowquery-detective")
     assert meta["License-Expression"] == "MIT"
     assert not [c for c in meta.get_all("Classifier", []) if c.startswith("License ::")]
+
+
+def test_PK_03_each_extra_brings_its_own_dependency() -> None:
+    found: dict[str, set[str]] = {}
+    for line in metadata.requires("slowquery-detective") or ():
+        requirement = Requirement(line)
+        extra = "" if requirement.marker is None else str(requirement.marker)
+        found.setdefault(extra, set()).add(requirement.name)
+    assert found == {
+        "": {"pydantic", "pydantic-settings", "sqlalchemy", "sqlglot"},
+        'extra == "fastapi"': {"fastapi"},
+        'extra == "postgres"': {"asyncpg"},
+        'extra == "llm"': {"httpx"},
+    }
 
 
 def test_PK_02_classifiers_match_the_spec() -> None:

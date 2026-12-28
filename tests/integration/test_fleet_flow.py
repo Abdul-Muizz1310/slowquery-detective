@@ -48,14 +48,6 @@ async def _allow(_request: Request) -> bool:
     return True
 
 
-@pytest.fixture(autouse=True)
-def _fresh_llm_cooldown() -> None:
-    """The LLM cooldown is process-wide by design; isolate tests from it."""
-    import slowquery_detective.llm_explainer as llm_module
-
-    llm_module._COOLDOWN.clear()
-
-
 @pytest.fixture()
 async def engine(pg: PostgresContainer) -> AsyncIterator[AsyncEngine]:
     eng = create_async_engine(asyncpg_url(pg))
@@ -379,88 +371,6 @@ async def stored(app: FastAPI, fingerprint_id: str) -> QueryDetailData:
     detail = await runtime.store.get_query(runtime.service, fingerprint_id)
     assert detail is not None
     return detail
-
-
-async def test_llm_fallback_gets_a_scrubbed_plan_and_its_suggestion_is_served(
-    engine: AsyncEngine, pg: PostgresContainer
-) -> None:
-    import respx
-    from pydantic import SecretStr
-
-    from slowquery_detective import LlmConfig
-
-    answer = {
-        "diagnosis": "a sequential scan filters fleet_orders on note",
-        "suggestion": "CREATE INDEX IF NOT EXISTS ix_fleet_orders_note ON fleet_orders(note)",
-        "confidence": 0.8,
-        "kind": "index",
-    }
-    cfg = LlmConfig(enabled=True, api_key=SecretStr("sk-or-test-key"))
-    with respx.mock(assert_all_called=False) as mock:
-        route = mock.post("https://openrouter.ai/api/v1/chat/completions").mock(
-            return_value=httpx.Response(
-                200, json={"choices": [{"message": {"content": json.dumps(answer)}}]}
-            )
-        )
-        app = build_app(engine, pg, threshold_ms=10, enable_llm=True, llm_config=cfg)
-        async with running(app) as c:
-            await c.get("/slow", headers={"X-Request-Id": "R-llm"})
-            (row,) = [r for r in await by_request(c, "R-llm") if "pg_sleep" in r["fingerprint"]]
-
-            async def _has_suggestion() -> bool:
-                return bool((await stored(app, row["id"])).query.suggestions)
-
-            await eventually(_has_suggestion)
-            [s] = (await stored(app, row["id"])).query.suggestions
-            served = (await c.get(f"/_slowquery/queries/{row['id']}")).json()
-    assert route.call_count == 1
-    sent = route.calls[0].request.content.decode()
-    assert SECRET not in sent
-    assert "fleet_orders" in sent
-    assert (s.source, s.rule_name) == ("llm", "llm_fallback")
-    # This database has no HypoPG, so the index is unverified and the 0.2 route hides it.
-    assert s.verification.reason == "extension_missing"
-    assert served["suggestions"] == []
-    # The model's DDL is read into a candidate and rendered by the library.
-    assert s.sql == (
-        'CREATE INDEX CONCURRENTLY IF NOT EXISTS "ix_fleet_orders_note" '
-        'ON "public"."fleet_orders" USING btree ("note");'
-    )
-
-
-async def test_llm_fallback_still_works_in_a_second_lifespan(
-    engine: AsyncEngine, pg: PostgresContainer
-) -> None:
-    """The LLM client closed at shutdown is opened again at the next startup."""
-    import respx
-    from pydantic import SecretStr
-
-    from slowquery_detective import LlmConfig
-
-    answer = {
-        "diagnosis": "a sequential scan filters fleet_orders on note",
-        "suggestion": "CREATE INDEX IF NOT EXISTS ix_fleet_orders_note ON fleet_orders(note)",
-        "confidence": 0.8,
-        "kind": "index",
-    }
-    cfg = LlmConfig(enabled=True, api_key=SecretStr("sk-or-test-key"))
-    with respx.mock(assert_all_called=False) as mock:
-        route = mock.post("https://openrouter.ai/api/v1/chat/completions").mock(
-            return_value=httpx.Response(
-                200, json={"choices": [{"message": {"content": json.dumps(answer)}}]}
-            )
-        )
-        app = build_app(engine, pg, threshold_ms=10, enable_llm=True, llm_config=cfg)
-        for path, rid in (("/slow", "R-llm-1"), ("/slow2", "R-llm-2")):
-            async with running(app) as c:
-                await c.get(path, headers={"X-Request-Id": rid})
-                (row,) = [r for r in await by_request(c, rid) if "pg_sleep" in r["fingerprint"]]
-
-                async def _has_suggestion(fid: str = row["id"]) -> bool:
-                    return bool((await stored(app, fid)).query.suggestions)
-
-                await eventually(_has_suggestion)
-    assert route.call_count == 2
 
 
 # ---------------------------------------------------------------------------

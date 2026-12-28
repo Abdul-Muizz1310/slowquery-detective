@@ -132,6 +132,7 @@ def test_PK_09_build_job_smoke_tests_the_wheel() -> None:
     assert any(ln.startswith("uv pip install") and "[fastapi,postgres]" in ln for ln in lines)
     assert any(ln.startswith("full/bin/python") and "import install" in ln for ln in lines)
     assert ".dist-info/licenses/LICENSE" in script
+    assert "slowquery_detective/prompts/llm_explain.md" in script
     assert 'n.endswith("/LICENSE")' in script
 
 

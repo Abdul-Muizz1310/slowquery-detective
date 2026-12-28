@@ -281,8 +281,6 @@ _LAYER: dict[str, int] = {
     "fastapi": L3,
     "llm": L3,
     "testing": L3,
-    # Today's LLM client. Task 14 renames it to ``llm`` and moves httpx to [llm].
-    "llm_explainer": L3,
 }
 
 _THIRD_PARTY: dict[int, set[str]] = {
@@ -294,19 +292,11 @@ _THIRD_PARTY: dict[int, set[str]] = {
 _MODULE_EXTRA: dict[str, set[str]] = {
     "fastapi": {"fastapi", "starlette"},
     "llm": {"httpx"},
-    "llm_explainer": {"httpx"},
 }
 
 # Core modules that import nothing but the standard library (spec 4.5 and the
 # privacy design: the tokenizer is the root of the no-literal promise).
 _STDLIB_ONLY: frozenset[str] = frozenset({"core.sqltext"})
-
-# Violations that exist today because this task moves code and does not edit
-# it. Each names the task that removes it. The test fails when an entry stops
-# being a violation, so the list only shrinks.
-_KNOWN_DEBT: dict[tuple[str, str], str] = {
-    ("fastapi", "httpx"): "T14 moves the keep-alive client into llm.py",
-}
 
 
 def _module_name(path: Path) -> str:
@@ -464,14 +454,7 @@ def _cycles(graph: dict[str, set[str]]) -> list[set[str]]:
 
 def test_API_04_layering_rule_holds() -> None:
     bad, _ = _violations()
-    remaining = {v for v in bad if v not in _KNOWN_DEBT}
-    assert remaining == set(), f"layering violations: {sorted(remaining)}"
-
-
-def test_API_04_known_debt_is_still_debt() -> None:
-    bad, _ = _violations()
-    stale = [entry for entry in _KNOWN_DEBT if entry not in bad]
-    assert stale == [], f"remove from _KNOWN_DEBT, the violation is gone: {stale}"
+    assert not bad, f"layering violations: {sorted(bad)}"
 
 
 def test_API_04_no_first_party_import_cycles() -> None:
@@ -534,7 +517,7 @@ def test_API_22_no_legacy_logger_names_exist_after_import() -> None:
     import slowquery_detective.explain
     import slowquery_detective.fastapi
     import slowquery_detective.hooks
-    import slowquery_detective.llm_explainer
+    import slowquery_detective.llm
     import slowquery_detective.runtime  # noqa: F401
 
     names = [n for n in logging.root.manager.loggerDict if n.startswith("slowquery")]

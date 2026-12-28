@@ -10,7 +10,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from slowquery_detective.explain import ExplainOptions
-from slowquery_detective.llm_explainer import LlmConfig
+from slowquery_detective.llm_config import LlmConfig
 from slowquery_detective.settings import SlowquerySettings, load_settings, unknown_variables
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -197,22 +197,14 @@ def test_the_example_file_lists_every_variable_with_its_default() -> None:
         if (m := re.fullmatch(r"#?(SLOWQUERY_\w+)=(.*)", line))
     }
     assert not [line for line in lines if re.match(r"#?(LLM_|OPENROUTER_)", line)]
-    llm = {f"SLOWQUERY_LLM_{name}" for name in LLM_VARIABLES}
-    assert set(listed) == set(spec_table()) | llm
+    llm = {f"SLOWQUERY_LLM_{name.upper()}": f for name, f in LlmConfig.model_fields.items()}
+    assert set(listed) == set(spec_table()) | set(llm)
+    for variable, field in llm.items():
+        value, above = listed[variable]
+        default = "" if field.is_required() else field.default
+        assert type(default)(value) == default if value else default == "", variable
+        assert above.startswith("# ") and len(above) > 10, variable
     for variable, (_, default) in spec_table().items():
         value, above = listed[variable]
         assert value == ("" if default == "unset" else default), variable
         assert above.startswith("# ") and len(above) > 10, f"{variable} has no line of meaning"
-
-
-LLM_VARIABLES = (
-    "API_KEY",
-    "MODELS",
-    "BASE_URL",
-    "CALLS_PER_HOUR",
-    "COOLDOWN_S",
-    "PER_MODEL_TIMEOUT_S",
-    "DEADLINE_S",
-    "TEMPERATURE",
-    "MIN_CONFIDENCE",
-)

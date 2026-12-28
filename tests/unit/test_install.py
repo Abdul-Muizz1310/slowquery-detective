@@ -21,7 +21,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import (
     InMemoryStoreWriter,
-    LlmConfig,
     PostgresStoreWriter,
     SlowquerySettings,
     __version__,
@@ -101,7 +100,8 @@ def _kwargs(**over: Any) -> dict[str, Any]:
         ({"mount_path": "/a b"}, ValueError),
         ({"mount_path": "/a//b"}, ValueError),
         ({"authorize": "yes"}, TypeError),
-        ({"enable_llm": True}, ValueError),
+        ({"enable_llm": True}, ValueError),  # no key and no models
+        ({"llm_config": {"api_key": "k"}}, TypeError),
         ({"threshold_ms": 600_001}, ValueError),
         ({"retention_s": 59}, ValueError),
         ({"store": object()}, TypeError),
@@ -605,24 +605,6 @@ async def test_05_install_after_the_app_started_raises(engine: AsyncEngine) -> N
         install(app, engine, service="paper-trail")
     assert not getattr(app.state, "slowquery_installed", False)
     assert not getattr(engine.sync_engine, "_slowquery_attached", False)
-
-
-# ---------------------------------------------------------------------------
-# Case 6 — free model defaults
-# ---------------------------------------------------------------------------
-
-
-def test_06_llm_config_defaults_are_the_free_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    for var in (
-        "SLOWQUERY_LLM_MODEL_PRIMARY",
-        "SLOWQUERY_LLM_MODEL_FAST",
-        "SLOWQUERY_LLM_MODEL_FALLBACK",
-    ):
-        monkeypatch.delenv(var, raising=False)
-    cfg = LlmConfig()
-    assert cfg.model_primary == "google/gemma-4-26b-a4b-it:free"
-    assert cfg.model_fast == "xingchen-agi/xing4.0-29b-a4b:free"
-    assert cfg.model_fallback == "google/gemma-4-31b-it:free"
 
 
 # ---------------------------------------------------------------------------

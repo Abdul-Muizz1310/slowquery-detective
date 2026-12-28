@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import asyncpg
@@ -90,7 +91,7 @@ class Bench:
         host: AsyncEngine,
         rules: Sequence[Rule] | None = None,
         *,
-        explainer: Any = None,
+        model: Any = None,
         options: ExplainOptions | None = None,
         **verify: Any,
     ) -> None:
@@ -99,7 +100,7 @@ class Bench:
             host,
             self.store,
             default_rules() if rules is None else rules,
-            explainer,
+            model,
             service="svc",
             options=options,
             verify_settings=VerifySettings(**verify),
@@ -420,15 +421,15 @@ async def test_HY_19_an_autocommit_engine_gets_the_envelope_too(
 
 async def test_HY_12_a_models_index_passes_the_same_check(engine: AsyncEngine) -> None:
     def model(which: IndexCandidate) -> Any:
-        async def explainer(*_: Any, **__: Any) -> Suggestion:
+        async def suggest(*_: Any) -> Suggestion:
             return Proposes(which, "llm_fallback").suggestion.model_copy(update={"source": "llm"})
 
-        return explainer
+        return SimpleNamespace(suggest=suggest)
 
-    good = Bench(engine, [], explainer=model(LAB_1))
+    good = Bench(engine, [], model=model(LAB_1))
     [found] = await good.run(LAB_1_SQL, EMAIL)
     assert (found.source, found.verification.status) == ("llm", "verified")
-    bad = Bench(engine, [], explainer=model(candidate("orders", "status", schema="lab")))
+    bad = Bench(engine, [], model=model(candidate("orders", "status", schema="lab")))
     [refused] = await bad.run(LAB_6_SQL, "cancelled")
     assert refused.verification.reason == "low_selectivity"
     await good.worker.close()
