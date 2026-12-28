@@ -18,8 +18,9 @@ docker build -t postgres-hypopg - <<'EOF'
 FROM postgres:17-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-17-hypopg
 EOF
-docker run -d --name slowquery-db -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres-hypopg
-export SLOWQUERY_STORE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+docker run -d --name slowquery-db -p 5432:5432 \
+  -e POSTGRES_USER=user -e POSTGRES_PASSWORD=pass -e POSTGRES_DB=shop postgres-hypopg
+export SLOWQUERY_STORE_URL=postgresql://user:pass@localhost:5432/shop
 ```
 
 ## Write the app
