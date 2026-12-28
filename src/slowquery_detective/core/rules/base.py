@@ -3,6 +3,8 @@
 A rule reads a :class:`RuleContext` and returns a :class:`Suggestion` or
 ``None``. :func:`run_rules` calls every rule, so one that raises never hides
 the others, then merges the index candidates.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ from slowquery_detective.core.ddl import IndexCandidate, IndexKey, render_create
 from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.query import ParsedQuery
 from slowquery_detective.core.sqltext import StatementKind
+
+__all__: list[str] = []
 
 SuggestionKind = Literal["index", "rewrite", "denormalize", "partition"]
 SuggestionSource = Literal["rules", "llm"]

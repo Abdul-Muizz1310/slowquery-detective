@@ -1,4 +1,7 @@
-"""Rule: an expensive sort that an index could replace (spec 08, section 8.5)."""
+"""Rule: an expensive sort that an index could replace (spec 08, section 8.5).
+
+Internal: not part of the public API.
+"""
 
 from __future__ import annotations
 
@@ -15,6 +18,8 @@ from slowquery_detective.core.rules.compose import (
     walk,
 )
 from slowquery_detective.core.rules.plan_text import scans_by_alias, sort_key
+
+__all__: list[str] = []
 
 _FULL_READS: Final = ("Seq Scan", "Bitmap Heap Scan")
 

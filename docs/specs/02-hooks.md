@@ -1,5 +1,7 @@
 # 02 — SQLAlchemy event hooks
 
+> 0.3 replaces this spec. Read [`08-v0.3.md`](08-v0.3.md); this file stays for its history.
+
 > **0.2.0 changes** (see [`07-fleet-observability.md`](07-fleet-observability.md) cases 19-23):
 > invariant 4 now stores the start time as an attribute of the statement's SQLAlchemy
 > `ExecutionContext`, not in `cursor.info` (asyncpg's cursor has none); sampling (invariant 6)

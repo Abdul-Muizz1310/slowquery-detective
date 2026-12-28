@@ -70,6 +70,8 @@ dev = [
     # The test client of ASGI apps. 1.0 changes the API that respx patches.
     "httpx>=0.27,<1",
     "hypothesis>=6.115",
+    # The docs scripts and tests: GitHub-flavored Markdown, as the site renders it.
+    "markdown-it-py[linkify,plugins]>=4.1",
     "mypy>=1.13",
     # scripts/browser_set.py reads the requirements of wheels.
     "packaging>=24.2",
@@ -90,6 +92,10 @@ dev = [
     # happy-path call, replayed under `pytest.mark.slow`). Unimported today on
     # purpose — do not prune it as dead until that criterion is dropped or met.
     "vcrpy>=6.0",
+]
+# What release.yml checks the built files with.
+release = [
+    "twine>=6.2",
 ]
 
 [tool.ruff]
@@ -120,6 +126,11 @@ mypy_path = "src:scripts"
 [[tool.mypy.overrides]]
 module = ["tests.*"]
 ignore_errors = true
+
+[[tool.mypy.overrides]]
+# It ships no types. Only the release scripts import it by name.
+module = ["asyncpg.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

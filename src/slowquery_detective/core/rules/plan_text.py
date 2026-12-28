@@ -2,6 +2,8 @@
 
 Every text is scrubbed before sqlglot sees it, so a literal of the plan never
 reaches the parser. A text that does not parse gives nothing.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ from slowquery_detective.core.fingerprint import VerbatimCalls, quiet_parse
 from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.query import column_of, conjuncts
 from slowquery_detective.core.scrub import scrub_expression
+
+__all__: list[str] = []
 
 _WORD_RE = re.compile(r'"((?:[^"]|"")+)"|([a-z_][a-z0-9_$]*)')
 

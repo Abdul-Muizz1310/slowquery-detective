@@ -167,7 +167,13 @@ def test_validate_pins_names_the_item(change: dict[str, Any], item: str) -> None
 def test_the_module_says_what_it_offers() -> None:
     assert set(bundle_json.__all__) == {
         "BundleError",
+        "check_files",
+        "check_parity",
+        "check_sizes",
         "load_strict",
+        "scan",
+        "validate_docs_snapshot",
+        "validate_envelope",
         "validate_pins",
         "write_rule5",
     }

@@ -1,4 +1,7 @@
-"""The typed plan the rules read (spec 08, section 8.1)."""
+"""The typed plan the rules read (spec 08, section 8.1).
+
+Internal: not part of the public API.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +9,8 @@ import json
 from typing import Annotated, Final
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+__all__: list[str] = []
 
 MAX_NODES: Final = 5_000
 MAX_DEPTH: Final = 200

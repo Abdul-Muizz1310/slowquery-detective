@@ -17,7 +17,7 @@ CREATE TABLE lab.orders (
 INSERT INTO lab.customers
 SELECT g,
        'c' || g || '@lab.test',
-       CASE WHEN g % 200 = 0 THEN 'NZ' WHEN g % 4 = 0 THEN 'US' WHEN g % 4 = 1 THEN 'DE'
+       CASE WHEN g % 1000 = 0 THEN 'NZ' WHEN g % 4 = 0 THEN 'US' WHEN g % 4 = 1 THEN 'DE'
             WHEN g % 4 = 2 THEN 'IN' ELSE 'BR' END,
        timestamptz '2026-01-01 00:00:00+00' + g * interval '7 minutes'
 FROM generate_series(1, 50000) AS g;

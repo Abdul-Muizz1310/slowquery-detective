@@ -1,5 +1,7 @@
 # 05 — Middleware & dashboard router
 
+> 0.3 replaces this spec. Read [`08-v0.3.md`](08-v0.3.md); this file stays for its history.
+
 > **Superseded in 0.2.0 by [`07-fleet-observability.md`](07-fleet-observability.md)** for the
 > public API (`service`, `store`, `authorize`, `mount_path`, `retention_s`), the routes (the
 > `dashboard_router` with `/api/queries`, `/apply` and `/stream` is removed; `install()` mounts

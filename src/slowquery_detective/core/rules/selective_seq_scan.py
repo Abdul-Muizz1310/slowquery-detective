@@ -1,9 +1,14 @@
-"""Rule: a sequential scan of a large table that keeps few of its rows (spec 08, section 8.5)."""
+"""Rule: a sequential scan of a large table that keeps few of its rows (spec 08, section 8.5).
+
+Internal: not part of the public API.
+"""
 
 from __future__ import annotations
 
 from slowquery_detective.core.rules.base import RuleContext, Suggestion
 from slowquery_detective.core.rules.compose import ScanTarget, compose, walk
+
+__all__: list[str] = []
 
 
 def parallel_divisor(workers: int) -> float:

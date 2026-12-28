@@ -247,6 +247,29 @@ async def test_ST_04_the_database_default_isolation_does_not_matter(database: Ne
     await asyncio.gather(*(s.close() for s in stores))
 
 
+async def test_the_role_needs_create_for_the_first_start_only(database: NewDatabase) -> None:
+    """guides/stores.md says so."""
+    url = await database()
+    name = url.rsplit("/", 1)[1]
+    owner = url.split("//")[1].split("@")[0]
+    as_app = url.replace(owner, "slowquery_app:app")
+    await run(url, "CREATE ROLE slowquery_app LOGIN PASSWORD 'app'")
+    try:
+        refused = PostgresStoreWriter(as_app)
+        with pytest.raises(DBAPIError):
+            await refused.start()
+        await refused.close()
+        await run(url, f"GRANT CREATE ON DATABASE {name} TO slowquery_app")
+        await (await migrated(as_app)).close()
+        await run(url, f"REVOKE CREATE ON DATABASE {name} FROM slowquery_app")
+        again = await migrated(as_app)
+        await again.write_batch("one", one_batch())
+        assert len((await again.list_queries("one", ListQuery())).items) == 1
+        await again.close()
+    finally:
+        await run(url, "DROP OWNED BY slowquery_app CASCADE", "DROP ROLE slowquery_app")
+
+
 async def test_a_version_2_store_that_lost_its_version_table_starts_again(
     database: NewDatabase,
 ) -> None:

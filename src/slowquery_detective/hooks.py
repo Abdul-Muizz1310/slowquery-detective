@@ -11,6 +11,8 @@ The start time of a statement is an attribute of its SQLAlchemy
 cursor has no ``.info`` (spec 07 case 19, upstreamed from
 slowquery-demo-backend's shim 3). A statement of a trusted request is always
 recorded; ``sample_rate`` applies to every other statement.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -28,6 +30,8 @@ from slowquery_detective.core.fingerprint import Fingerprint
 from slowquery_detective.core.fingerprint import fingerprint as _fingerprint
 from slowquery_detective.logs import RateLimitedLog
 from slowquery_detective.tagging import current_tag
+
+__all__: list[str] = []
 
 _LOG = logging.getLogger("slowquery_detective.hooks")
 
@@ -104,7 +108,7 @@ def attach(
     sync_engine = _sync_engine(engine)
 
     if getattr(sync_engine, _ATTACHED_ATTR, False):
-        _LOG.warning("slowquery_detective.hooks.already_attached engine=%r", id(sync_engine))
+        _LOG.warning("slowquery_detective.hooks.already_attached")
         return
 
     rng = random.Random(id(sync_engine))

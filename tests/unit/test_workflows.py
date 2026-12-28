@@ -36,16 +36,21 @@ def pyproject() -> dict[str, Any]:
 
 
 def test_the_workflow_files_exist() -> None:
-    assert {f.name for f in FILES} >= {"ci.yml", "nightly.yml", "publish.yml"}
+    assert {f.name for f in FILES} >= {
+        "ci.yml",
+        "nightly.yml",
+        "release.yml",
+        "showcase-rehearsal.yml",
+    }
 
 
-def test_PK_05_test_matrix_covers_312_313_314() -> None:
+def test_PK_05_RB_07_test_matrix_covers_312_313_314() -> None:
     matrix = load("ci.yml")["jobs"]["test"]["strategy"]["matrix"]
     assert [str(v) for v in matrix["python-version"]] == ["3.12", "3.13", "3.14"]
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
-def test_PK_06_every_uses_is_a_full_sha_with_a_version_comment(path: Path) -> None:
+def test_PK_06_RB_10_every_uses_is_a_full_sha_with_a_version_comment(path: Path) -> None:
     found = 0
     for line in path.read_text(encoding="utf-8").splitlines():
         match = USES.match(line)
@@ -55,13 +60,6 @@ def test_PK_06_every_uses_is_a_full_sha_with_a_version_comment(path: Path) -> No
         assert PINNED.match(match["ref"]), line
         assert re.search(r"#\s*v\d+\.\d+\.\d+\s*$", match["rest"]), line
     assert found, path.name
-
-
-def test_PK_06_setup_uv_is_pinned_to_a_full_tag() -> None:
-    for path in FILES:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if "astral-sh/setup-uv@" in line:
-                assert re.search(r"#\s*v\d+\.\d+\.\d+\s*$", line), line
 
 
 def test_PK_07_nightly_has_triggers_and_jobs() -> None:
@@ -120,20 +118,19 @@ def commands(job: str) -> list[str]:
 def test_PK_09_build_job_smoke_tests_the_wheel() -> None:
     ci = load("ci.yml")
     assert set(ci["jobs"]) >= {"lint", "test", "integration", "lowest", "build"}
-    runs = commands("build")
-    assert "uv build" in runs
-    smoke = [r for r in runs if "fingerprint" in r]
-    assert len(smoke) == 1
-    script = smoke[0]
-    assert script.startswith("set -euo pipefail")
-    lines = [ln.strip() for ln in script.splitlines()]
-    assert not [ln for ln in lines if ln.startswith("#") and "fingerprint" in ln and "python" in ln]
+    assert commands("build").index("uv build") < commands("build").index("scripts/smoke_test.sh")
+    script = (ROOT / "scripts" / "smoke_test.sh").read_text(encoding="utf-8")
+    lines = [line.strip() for line in script.splitlines()]
     assert any(ln.startswith("bare/bin/python") and "fingerprint" in ln for ln in lines)
     assert any(ln.startswith("uv pip install") and "[fastapi,postgres]" in ln for ln in lines)
     assert any(ln.startswith("full/bin/python") and "import install" in ln for ln in lines)
-    assert ".dist-info/licenses/LICENSE" in script
-    assert "slowquery_detective/prompts/llm_explain.md" in script
-    assert 'n.endswith("/LICENSE")' in script
+    for part in (
+        ".dist-info/licenses/LICENSE",  # RB-03
+        "slowquery_detective/py.typed",  # RB-04
+        "slowquery_detective/prompts/llm_explain.md",
+        'n.endswith("/LICENSE")',
+    ):
+        assert part in script, part
 
 
 def test_PK_08_no_test_is_written_for_a_line_number() -> None:
@@ -153,7 +150,7 @@ def test_PK_17_no_module_is_exempt_from_a_floor() -> None:
     assert pyproject()["tool"]["coverage"]["run"]["omit"] == []
 
 
-def test_PK_13_lint_job_runs_ruff_mypy_and_the_typed_consumer() -> None:
+def test_PK_13_RB_13_lint_job_runs_ruff_mypy_and_the_typed_consumer() -> None:
     runs = commands("lint")
     for command in (
         "uv run ruff check .",
@@ -161,16 +158,28 @@ def test_PK_13_lint_job_runs_ruff_mypy_and_the_typed_consumer() -> None:
         "uv run mypy src/",
         "uv run mypy scripts/",
         "uv run mypy --strict tests/typing/consumer.py",
+        "uv run python scripts/build_docs.py --check",
     ):
         assert command in runs, command
 
 
-def test_PK_04_lowest_job_resolves_lowest_direct() -> None:
-    assert "uv sync --resolution lowest-direct --all-extras" in commands("lowest")
+def test_PK_04_RB_08_lowest_job_resolves_lowest_direct() -> None:
+    runs = commands("lowest")
+    assert "uv python install 3.12" in runs
+    assert "uv sync --resolution lowest-direct --all-extras" in runs
+    assert 'uv run --no-sync pytest -m "(integration or not integration) and not slow"' in runs
+
+
+def test_PK_07_RB_09_highest_job_takes_pre_releases() -> None:
+    steps = load("nightly.yml")["jobs"]["highest"]["steps"]
+    runs = [step["run"] for step in steps if "run" in step]
+    lock = runs.index("uv lock --upgrade --prerelease allow")
+    # Without --frozen, uv resolves once more, without pre-releases, and the lock says so.
+    assert runs[lock + 1] == "uv sync --frozen --all-extras"
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.name)
-def test_PK_12_permissions_are_least_privilege(path: Path) -> None:
+def test_PK_12_RB_11_permissions_are_least_privilege(path: Path) -> None:
     workflow = load(path.name)
     assert workflow["permissions"] == {}
     for name, job in workflow["jobs"].items():

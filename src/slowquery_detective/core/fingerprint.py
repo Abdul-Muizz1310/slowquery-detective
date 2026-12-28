@@ -11,6 +11,8 @@ of three paths:
 
 The id hashes the canonical text. A change to any id needs a new
 :data:`FINGERPRINT_SCHEME`.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -40,6 +42,8 @@ from slowquery_detective.core.sqltext import (
     normalize,
     statement_kind,
 )
+
+__all__: list[str] = []
 
 FINGERPRINT_SCHEME: Final[int] = 2
 FingerprintPath = Literal["ast", "cheap", "keyword"]

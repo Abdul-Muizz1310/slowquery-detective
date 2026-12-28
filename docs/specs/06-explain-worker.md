@@ -1,5 +1,7 @@
 # 06 — Explain worker
 
+> 0.3 replaces this spec. Read [`08-v0.3.md`](08-v0.3.md); this file stays for its history.
+
 > **0.2.0 changes** (see [`07-fleet-observability.md`](07-fleet-observability.md) cases 28-33):
 > `ExplainJob` carries the driver-level `statement`, its `parameters` and `recent_call_count`;
 > invariant 5 (the parameter synthesizer) is replaced by `EXPLAIN (FORMAT JSON)` on the real

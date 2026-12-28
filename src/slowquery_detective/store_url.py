@@ -14,6 +14,8 @@ both ``sslmode`` and ``channel_binding``. So:
 
 Error messages never include the URL, which carries the password. The parsers
 quote what they cannot read, so their own messages are dropped.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ from typing import Final
 from urllib.parse import SplitResult, parse_qsl, urlencode, urlsplit
 
 from sqlalchemy.engine import make_url
+
+__all__: list[str] = []
 
 _ASYNCPG: Final = "postgresql+asyncpg"
 _PSYCOPG: Final = "postgresql+psycopg"

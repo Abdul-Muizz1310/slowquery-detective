@@ -16,6 +16,8 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from typing import Final
 
+__all__: list[str] = []
+
 INTERVAL_S: Final = 60.0
 MAX_KEYS: Final = 64
 _MAX_BACKOFF_S: Final = 60.0

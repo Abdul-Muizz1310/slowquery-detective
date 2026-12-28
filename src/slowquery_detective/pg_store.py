@@ -10,6 +10,8 @@
 
 Every value is a bound parameter. The list query is put together from the
 constant pieces below.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -52,6 +54,8 @@ from slowquery_detective.store import (
     to_datetime,
 )
 from slowquery_detective.store_url import normalise_store_url
+
+__all__: list[str] = []
 
 _Rows = list[dict[str, Any]]
 StoreState = Literal["starting", "ready", "unavailable", "schema_too_new"]

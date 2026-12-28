@@ -1,5 +1,7 @@
 # 07 — Fleet observability (0.2.0)
 
+> 0.3 replaces this spec. Read [`08-v0.3.md`](08-v0.3.md); this file stays for its history.
+
 ## Goal
 
 Make slowquery-detective installable in every backend of the fleet (paper-trail, magpie, inkprint,

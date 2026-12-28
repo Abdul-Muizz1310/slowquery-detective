@@ -2,6 +2,8 @@
 
 ``extra="forbid"`` keeps each model at the fields its spec lists. ``fingerprint``
 is the canonical, literal-free SQL.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from slowquery_detective.core.catalog import CatalogFacts
 from slowquery_detective.core.fingerprint import FINGERPRINT_SCHEME, Fingerprint
 from slowquery_detective.core.rules.base import Suggestion, SuggestionKind, SuggestionSource
 from slowquery_detective.core.verdict import Finding, VerificationReason, VerificationStatus
+
+__all__: list[str] = []
 
 SuggestionOrigin = Literal["plan", "traffic"]
 QueryKind = Literal["select", "insert", "update", "delete", "merge", "utility", "unknown"]

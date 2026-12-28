@@ -12,6 +12,8 @@ expression, quoted string literals and numeric literals become ``?``;
 double-quoted identifiers, plain identifiers (``col1``) and parameter symbols
 (``$1``) are kept. Numbers that are JSON values (costs, rows, widths) are the
 planner's own output, not query data, and are kept.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from typing import Any, Final
+
+__all__: list[str] = []
 
 # Keys whose string values are names, not expressions.
 STRUCTURAL_KEYS: Final[frozenset[str]] = frozenset(

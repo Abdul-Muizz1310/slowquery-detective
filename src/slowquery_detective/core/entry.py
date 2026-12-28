@@ -4,6 +4,8 @@ A page loads this package without a server or a database and replays a recorded
 case: the same wheel, the same rules, so the same bytes. Both functions return
 canonical JSON and never raise. A message never repeats the input (H4); the name
 of an unknown key goes in ``source``.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ from slowquery_detective.core.plan import PlanNode, PlanParseError, parse_plan
 from slowquery_detective.core.rules import default_rules, run_rules
 from slowquery_detective.core.rules.base import RuleContext, RuleSettings
 from slowquery_detective.core.schemas import fingerprint_v1
+
+__all__: list[str] = []
 
 BROWSER_API: Final[int] = 1
 MAX_INPUT_BYTES: Final = 1_000_000

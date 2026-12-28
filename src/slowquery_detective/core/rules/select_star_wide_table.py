@@ -1,8 +1,13 @@
-"""Rule: ``SELECT *`` on a wide table (spec 08, section 8.5)."""
+"""Rule: ``SELECT *`` on a wide table (spec 08, section 8.5).
+
+Internal: not part of the public API.
+"""
 
 from __future__ import annotations
 
 from slowquery_detective.core.rules.base import RuleContext, Suggestion
+
+__all__: list[str] = []
 
 
 class SelectStarWideTable:

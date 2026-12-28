@@ -6,6 +6,8 @@ wait for each other, and a failure leaves the old version whole.
 
 Version 2 keeps every column a 0.2.1 read selects, with its name and type: a
 rolled-back 0.2.1, and the old instance during a deploy, keep reading.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from slowquery_detective.errors import StoreSchemaTooNewError
+
+__all__: list[str] = []
 
 LATEST: Final = 2
 LOCK_KEY: Final = 0x736C6F77  # "slow" in ASCII, as in 0.2

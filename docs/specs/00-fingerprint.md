@@ -1,5 +1,7 @@
 # 00 — Fingerprint
 
+> 0.3 replaces this spec. Read [`08-v0.3.md`](08-v0.3.md); this file stays for its history.
+
 ## Goal
 
 Collapse literal-equivalent SQL statements into a single stable identifier so the dashboard shows query *patterns*, not 10,000 per-literal rows. Parse once via `sqlglot`, strip literals and parameter placeholders, re-serialize, hash. When `sqlglot` cannot parse the statement, fall back to a deterministic regex so the middleware never crashes on exotic Postgres syntax.

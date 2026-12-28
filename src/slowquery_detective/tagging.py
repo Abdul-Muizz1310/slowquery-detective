@@ -29,6 +29,14 @@ from slowquery_detective.logs import RateLimitedLog
 if TYPE_CHECKING:  # starlette ships with the [fastapi] extra; the hooks need only the var
     from starlette.types import ASGIApp, Receive, Scope, Send
 
+__all__ = [
+    "REQUEST_ID_PATTERN",
+    "RequestIdMiddleware",
+    "current_request_id",
+    "request_scope",
+    "trust_current_request",
+]
+
 _LOG = logging.getLogger("slowquery_detective.tagging")
 
 REQUEST_ID_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"

@@ -22,6 +22,8 @@ static shared secret (``SLOWQUERY_PLATFORM_TOKEN`` / ``X-Platform-Token``) is
 gone; a host that wants a token check puts it in the hook. Authorization is a
 router-level dependency, so FastAPI runs it before it validates query
 parameters and an unauthorized caller gets 403, never 422.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -91,6 +93,8 @@ from slowquery_detective.tagging import (
 
 if TYPE_CHECKING:
     from slowquery_detective.llm import ModelFallback
+
+__all__: list[str] = []
 
 _LOG = logging.getLogger("slowquery_detective.fastapi")
 
@@ -500,9 +504,9 @@ def install(
     ::
 
         from slowquery_detective import install
-        install(app, engine, service="paper-trail",
+        install(app, engine, service="shop",
                 store_url=settings.database_url, authorize=verify_platform_token,
-                trust_request=lambda request: request.state.principal == "bastion")
+                trust_request=lambda request: request.state.principal == "gateway")
 
     An argument left out comes from ``settings``, else from its ``SLOWQUERY_*``
     variable, else from the default. Without ``authorize`` every route answers

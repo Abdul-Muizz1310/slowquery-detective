@@ -29,6 +29,7 @@ jobs:
       - run: uv run mypy src/
       - run: uv run mypy scripts/
       - run: uv run mypy --strict tests/typing/consumer.py
+      - run: uv run python scripts/build_docs.py --check
 
   test:
     needs: lint
@@ -46,7 +47,8 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install ${{ matrix.python-version }}
       - run: uv sync --frozen --all-extras --python ${{ matrix.python-version }}
-      # The unit tier includes the Hypothesis property tests.
+      # The unit tier includes the Hypothesis property tests. Its floor is lower than the one of
+      # both tiers together: hooks.py and pg_store.py need a real Postgres.
       - run: >-
           uv run --python ${{ matrix.python-version }} pytest -m "not slow and not integration"
           --cov=src/slowquery_detective --cov-branch --cov-fail-under=90
@@ -117,32 +119,13 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - run: uv build
-      - name: Wheel smoke test (isolated environments, no project checkout on the path)
-        run: |
-          set -euo pipefail
-          wheel=$(ls "$PWD"/dist/*.whl)
-          cd "$(mktemp -d)"
-          # Without extras: the root and core import and fingerprint() runs.
-          uv venv --python 3.12 bare
-          uv pip install --python bare/bin/python "$wheel"
-          bare/bin/python -I -c "import slowquery_detective, slowquery_detective.core as c; assert c.fingerprint('select 1')"
-          # With [fastapi,postgres]: install is importable.
-          uv venv --python 3.12 full
-          uv pip install --python full/bin/python "$wheel[fastapi,postgres]"
-          full/bin/python -I -c "from slowquery_detective import install; assert callable(install)"
-          cd - > /dev/null
-          # The wheel lists the license under .dist-info/licenses; the sdist holds LICENSE.
-          python3 - <<'PY'
-          import glob, tarfile, zipfile
-          wheel = glob.glob("dist/*.whl")[0]
-          names = zipfile.ZipFile(wheel).namelist()
-          assert any(n.endswith(".dist-info/licenses/LICENSE") for n in names), names
-          assert "slowquery_detective/prompts/llm_explain.md" in names, names
-          sdist = glob.glob("dist/*.tar.gz")[0]
-          assert any(n.endswith("/LICENSE") for n in tarfile.open(sdist).getnames())
-          PY
+      # Stored before the checks, which install packages: nothing they run can change these files.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/
+          if-no-files-found: error
+          overwrite: true
           retention-days: 7
+      - run: scripts/smoke_test.sh
+      - run: uv run --isolated --frozen --only-group release twine check --strict dist/*

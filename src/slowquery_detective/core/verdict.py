@@ -1,4 +1,7 @@
-"""What the planner says about a suggestion (spec 08, sections 10.2 to 10.4). Pure."""
+"""What the planner says about a suggestion (spec 08, sections 10.2 to 10.4). Pure.
+
+Internal: not part of the public API.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +16,8 @@ from slowquery_detective.core.ddl import IndexCandidate
 from slowquery_detective.core.query import ColumnRef, ParsedQuery
 from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.core.rules.compose import distinct_count
+
+__all__: list[str] = []
 
 VerificationStatus = Literal["verified", "unverified", "not_applicable"]
 VerificationReason = Literal[

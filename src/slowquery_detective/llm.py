@@ -7,6 +7,8 @@ rendered by this library, so no text of the model ever reaches a database.
 
 Nothing here raises. A failure is logged by its class, once a minute, and the
 API key is in no record.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -31,6 +33,8 @@ from slowquery_detective.core.rules.compose import indexable, is_immutable
 from slowquery_detective.explain import Cooldowns
 from slowquery_detective.llm_config import LlmConfig
 from slowquery_detective.logs import RateLimitedLog
+
+__all__: list[str] = []
 
 _LOG = logging.getLogger("slowquery_detective.llm")
 
