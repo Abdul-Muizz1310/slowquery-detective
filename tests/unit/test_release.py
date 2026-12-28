@@ -155,6 +155,8 @@ def test_RB_30_the_files_that_are_checked_are_the_files_that_are_kept(name: str)
         "uv run --isolated --frozen --only-group release twine check --strict dist/*",
     ]
     assert sum("uv build" in command for command in runs(name, "build")) == 1
+    # A re-run of this job meets the name that its first attempt stored.
+    assert upload["with"]["overwrite"] is True
 
 
 @pytest.mark.parametrize("name", [RELEASE, REHEARSAL])
@@ -179,6 +181,7 @@ def test_RB_20_the_built_files_are_kept_30_days() -> None:
         [upload] = uses(RELEASE, job, "actions/upload-artifact")
         assert upload["with"]["retention-days"] >= 30
         assert upload["with"]["if-no-files-found"] == "error"
+        assert upload["with"]["overwrite"] is True
 
 
 def test_RB_29_the_smoke_test_leaves_the_checkout() -> None:
@@ -275,6 +278,7 @@ def repo(tmp_path: Path) -> Path:
     path.mkdir()
     _git(path, "init", "-q", "-b", "main")
     (path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "0.3.0rc1"\n')
+    (path / "CHANGELOG.md").write_text("# Changelog\n\n## 0.3.0rc1 - 2026-12-28\n\nNew.\n")
     _git(path, "add", ".")
     _git(path, "commit", "-q", "-m", "release")
     _git(path, "tag", "v0.3.0rc1")
@@ -339,6 +343,63 @@ def test_RB_15_a_commit_without_a_green_ci_run_fails(repo: Path, ci: str) -> Non
         _gate(repo, ci=ci)
 
 
+@pytest.mark.parametrize(
+    "text", ["# Changelog\n", "# Changelog\n\n## 0.3.0rc2 - 2026-12-29\n\nNew.\n"]
+)
+def test_RB_15_a_version_without_a_changelog_entry_fails(repo: Path, text: str) -> None:
+    """The last job needs the entry, and by then the files are on PyPI."""
+    (repo / "CHANGELOG.md").write_text(text)
+    with pytest.raises(release_gate.GateError, match="CHANGELOG"):
+        _gate(repo)
+
+
+def _stand_in_gh(folder: Path, answer: str) -> Path:
+    """A ``gh`` that logs its arguments and whether it got a token, and prints ``answer``."""
+    log = folder / "gh.jsonl"
+    program = folder / "bin" / "gh"
+    program.parent.mkdir()
+    program.write_text(
+        f"#!{sys.executable}\nimport json, os, sys\n"
+        f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + chr(10))\n"
+        f"print({answer!r})\n"
+    )
+    program.chmod(0o755)
+    return log
+
+
+@pytest.mark.parametrize(("conclusion", "code"), [("success", 0), ("failure", 1)])
+def test_RB_15_the_gate_as_the_job_runs_it(
+    repo: Path, tmp_path: Path, conclusion: str, code: int
+) -> None:
+    log = _stand_in_gh(tmp_path, _runs(conclusion))
+    sha = _git(repo, "rev-parse", "v0.3.0rc1")
+    env = {
+        "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        "GITHUB_REF_NAME": "v0.3.0rc1",
+        "GITHUB_SHA": sha,
+        "GITHUB_REPOSITORY": "o/r",
+    }
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "release_gate.py")],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == code, done.stderr
+    assert ("::error::" in done.stdout) is (code == 1)
+    [call] = [json.loads(line) for line in log.read_text().splitlines()]
+    path, _, query = call[1].partition("?")
+    assert path == "repos/o/r/actions/workflows/ci.yml/runs"
+    assert {f"head_sha={sha}", "branch=main", "event=push"} <= set(query.split("&"))
+
+
+@pytest.mark.parametrize("job", ["gate", "release-assets"])
+def test_the_jobs_that_ask_github_have_a_token(job: str) -> None:
+    [step] = [step for step in steps(RELEASE, job) if "run" in step]
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+
+
 def test_RB_15_the_gate_job_asks_for_this_commit(repo: Path) -> None:
     [checkout] = uses(RELEASE, "gate", "actions/checkout")
     assert checkout["with"]["fetch-depth"] == 0  # main's history, to look for the commit in
@@ -357,6 +418,7 @@ class Releases:
         self.releases: list[dict[str, Any]] = []
         self.contents: dict[int, bytes] = {}
         self.writes: list[str] = []
+        self.lost: set[str] = set()  # files whose upload leaves nothing
 
     def add(
         self, tag: str, *, draft: bool, assets: dict[str, bytes], prerelease: bool = True
@@ -385,9 +447,16 @@ class Releases:
         self.add(tag, draft=True, assets={}, prerelease=prerelease)
         self.notes = notes
 
+    def remove(self, asset_id: int) -> None:
+        self.writes.append(f"remove {asset_id}")
+        for release in self.releases:
+            release["assets"] = [a for a in release["assets"] if a["id"] != asset_id]
+
     def upload(self, tag: str, files: list[Path]) -> None:
         self.writes.append("upload " + " ".join(file.name for file in files))
         for file in files:
+            if file.name in self.lost:
+                continue
             self._attach(self.releases_of(tag)[0], file.name, file.read_bytes())
 
     def publish(self, tag: str, *, prerelease: bool) -> None:
@@ -472,6 +541,54 @@ def test_P_40_other_bytes_fail_before_any_upload(assets: Path, name: str, draft:
         release_assets.attach(github, TAG, assets, notes="n")
     assert github.writes == []
     assert _held(github) == {name: b"other"}
+
+
+def test_P_40_an_upload_that_was_cut_short_is_done_again(assets: Path) -> None:
+    """GitHub keeps an empty asset in state ``starter``, and says that it can be deleted."""
+    github = Releases()
+    github.add(TAG, draft=True, assets={"SHA256SUMS": b""})
+    github.releases[0]["assets"][0]["state"] = "starter"
+    release_assets.attach(github, TAG, assets, notes="n")
+    assert [write.split()[0] for write in github.writes] == ["remove", "upload", "publish"]
+    assert _held(github) == _all(assets)
+
+
+def test_P_40_a_published_release_is_never_cleaned_up(assets: Path) -> None:
+    github = Releases()
+    github.add(TAG, draft=False, assets=_all(assets))
+    github.releases[0]["assets"][0]["state"] = "starter"
+    with pytest.raises(release_assets.AssetError, match="not complete"):
+        release_assets.attach(github, TAG, assets, notes="n")
+    assert github.writes == []
+
+
+def test_RB_20_a_draft_without_every_file_is_not_published(assets: Path) -> None:
+    github = Releases()
+    github.lost = {"SHA256SUMS"}
+    with pytest.raises(release_assets.AssetError, match="stays a draft"):
+        release_assets.attach(github, TAG, assets, notes="n")
+    assert github.releases[0]["draft"] is True
+
+
+@pytest.mark.parametrize(("extra", "code"), [(None, 0), ("notes.txt", 1)])
+def test_RB_20_the_script_as_the_job_runs_it(
+    assets: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra: str | None,
+    code: int,
+) -> None:
+    github = Releases()
+    monkeypatch.setattr(release_assets, "GitHub", lambda repository: github)
+    monkeypatch.setenv("GITHUB_REF_NAME", TAG)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setattr("sys.argv", ["release_assets.py", str(assets)])
+    monkeypatch.chdir(ROOT)
+    if extra is not None:
+        (assets / extra).write_bytes(b"?")
+    assert release_assets.main() == code
+    assert ("::error::" in capsys.readouterr().out) is (code == 1)
+    assert [release["draft"] for release in github.releases] == ([False] if code == 0 else [])
 
 
 def test_P_40_a_file_that_this_run_did_not_build_fails(assets: Path) -> None:
@@ -586,9 +703,11 @@ def test_the_github_client_calls_the_cli(tmp_path: Path, monkeypatch: pytest.Mon
     github.create_draft(TAG, prerelease=True, notes="the notes")
     github.upload(TAG, [tmp_path / "a b.whl"])
     github.publish(TAG, prerelease=False)
+    github.remove(9)
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert calls[0][:3] == ["api", "--paginate", "repos/o/r/releases?per_page=100"]
     assert calls[1][-1] == "repos/o/r/releases/assets/9"
+    assert calls[5] == ["api", "-X", "DELETE", "repos/o/r/releases/assets/9"]
     assert calls[2][:3] == ["release", "create", TAG]
     assert {"--draft", "--verify-tag", "--prerelease"} <= set(calls[2])
     assert calls[3] == ["release", "upload", TAG, str(tmp_path / "a b.whl"), "--repo", "o/r"]
