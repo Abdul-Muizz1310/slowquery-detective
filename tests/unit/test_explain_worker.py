@@ -993,7 +993,7 @@ async def test_EX_07_another_dialect_runs_with_explain_off(
     engine = create_async_engine("sqlite+aiosqlite://")
     app = FastAPI()
     install(app, engine, service="lite", threshold_ms=1)
-    runtime = app.state.slowquery_runtime
+    runtime = app.state.slowquery._runtime
     with caplog.at_level(logging.DEBUG, logger="slowquery_detective"):
         async with app.router.lifespan_context(app), engine.connect() as conn:
             await conn.exec_driver_sql(
@@ -1022,8 +1022,8 @@ async def test_PV_16_a_password_reaches_no_record_and_no_repr(
         w.submit(job())
         await w.process_pending()
         async with app.router.lifespan_context(app):
-            app.state.slowquery_runtime.recorder.observe(FID, "select ?", 1.0, None, "select")
-            await app.state.slowquery_runtime.flush()
+            app.state.slowquery._runtime.recorder.observe(FID, "select ?", 1.0, None, "select")
+            await app.state.slowquery._runtime.flush()
         await w.stop()
     assert counted(w) == {"connect_failed": 1}
     formatted = "".join(logging.Formatter().format(r) + str(vars(r)) for r in caplog.records)

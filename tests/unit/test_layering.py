@@ -27,6 +27,7 @@ PACKAGE = "slowquery_detective"
 # --------------------------------------------------------------------------
 
 ROOT_ALL = [
+    "Detective",
     "InMemoryStoreWriter",
     "LlmConfig",
     "MissingExtraError",
@@ -34,11 +35,14 @@ ROOT_ALL = [
     "QueryDetail",
     "QueryRow",
     "Rule",
+    "RuleContext",
+    "SlowquerySettings",
     "StoreWriter",
     "Suggestion",
     "SuggestionOut",
     "__version__",
     "current_request_id",
+    "default_rules",
     "install",
     "request_scope",
     "trust_current_request",

@@ -43,7 +43,7 @@ async def allow(_: Request) -> bool:
 
 
 def runtime_of(app: FastAPI) -> Runtime:
-    runtime: Runtime = app.state.slowquery_runtime
+    runtime: Runtime = app.state.slowquery._runtime
     return runtime
 
 

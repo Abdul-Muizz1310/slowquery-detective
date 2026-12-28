@@ -117,7 +117,7 @@ async def test_BD_17_a_broken_component_never_reaches_the_host(
 
     trust = boom if fault == "trust hook" else lambda request: True
     install(app, engine, service="one", store=store, authorize=allow, trust_request=trust)
-    runtime: Runtime = app.state.slowquery_runtime
+    runtime: Runtime = app.state.slowquery._runtime
     # The host is SQLite, which has no EXPLAIN (FORMAT JSON): give the worker a stand-in server.
     monkeypatch.setattr(runtime.recorder, "threshold_ms", 0.0)
     runtime.worker = ExplainWorker(

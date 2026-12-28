@@ -56,7 +56,7 @@ async def _client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
 
 
 def _observe(app: FastAPI, ms: float, rid: str | None, fp: str = FP, sql: str = SQL) -> None:
-    app.state.slowquery_runtime.recorder.observe(fp, sql, ms, rid, "select")
+    app.state.slowquery._runtime.recorder.observe(fp, sql, ms, rid, "select")
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +216,7 @@ async def test_24_list_flushes_pending_and_returns_exact_fields(engine: AsyncEng
         _observe(app, 5.0, "R1")
         _observe(app, 7.0, "R1")
         _observe(app, 1.0, None, fp="fedcba9876543210", sql="select 1")
-        app.state.slowquery_runtime.buffer.record(FP, 5.0)
+        app.state.slowquery._runtime.buffer.record(FP, 5.0)
         resp = await c.get("/_slowquery/queries")
         assert resp.status_code == 200
         rows = resp.json()
@@ -350,7 +350,7 @@ class FailingWrites(InMemoryStoreWriter):
 async def test_44_failed_flush_keeps_the_batch_for_the_next_one(engine: AsyncEngine) -> None:
     store = FailingWrites()
     app = _app(engine, store=store)
-    runtime = app.state.slowquery_runtime
+    runtime = app.state.slowquery._runtime
     async with app.router.lifespan_context(app):
         _observe(app, 5.0, "R1")
         await runtime.flush()
@@ -432,7 +432,7 @@ async def test_27_a_second_lifespan_observes_again(engine: AsyncEngine) -> None:
     assert engine.sync_engine._slowquery_attached is False
     async with app.router.lifespan_context(app):
         assert engine.sync_engine._slowquery_attached is True
-        assert app.state.slowquery_runtime.ready
+        assert app.state.slowquery._runtime.ready
 
 
 def test_27_lifespans_on_different_event_loops_both_work(engine: AsyncEngine) -> None:
@@ -447,7 +447,7 @@ def test_27_lifespans_on_different_event_loops_both_work(engine: AsyncEngine) ->
     from slowquery_detective.explain import ExplainJob
 
     app = _app(engine)
-    runtime = app.state.slowquery_runtime
+    runtime = app.state.slowquery._runtime
     for i in range(3):
         with TestClient(app) as client:
             assert client.get("/_slowquery/queries").status_code == 200

@@ -374,7 +374,7 @@ async def test_53_shutdown_flushes_and_leaves_the_host_engine_usable(
 
 async def stored(app: FastAPI, fingerprint_id: str) -> QueryDetailData:
     """What the store holds, verdicts included."""
-    runtime = app.state.slowquery_runtime
+    runtime = app.state.slowquery._runtime
     detail = await runtime.store.get_query(runtime.service, fingerprint_id)
     assert detail is not None
     return detail
