@@ -68,6 +68,7 @@ class ParsedQuery(_Query):
 
 _CALL_RE = re.compile(r"(?P<name>[A-Za-z_][A-Za-z0-9_]{0,62})\((?P<argument>.*)\)", re.DOTALL)
 _FUNCTION_RE = re.compile(r"[a-z_][a-z0-9_]*")
+_QUANTIFIERS: Final = frozenset({"all", "any", "some"})  # ``= ALL (array)`` only looks like a call
 _RANGE_OPS: Final = (exp.LT, exp.LTE, exp.GT, exp.GTE)
 
 
@@ -110,10 +111,53 @@ def _source(node: exp.Expression, ctes: frozenset[str]) -> _Source:
     alias = node.alias
     if not isinstance(node, exp.Table) or not isinstance(node.this, exp.Identifier):
         return _Source(alias, "", None)
+    if node.alias_column_names:  # ``users u(email)`` renames columns by position
+        return _Source(alias, "", None)
     if not node.db and node.name in ctes:
         return _Source(alias or node.name, "", None)
     table = TableRef(schema_name=node.db or None, name=node.name, alias=alias or None)
     return _Source(alias or node.name, "" if alias else node.db, table)
+
+
+def _visible_ctes(select: exp.Select) -> frozenset[str]:
+    """The CTE names ``select`` can read.
+
+    Inside a CTE's own definition only the ones before it are visible, so
+    ``WITH orders AS (SELECT ... FROM orders)`` reads the table. ``RECURSIVE``
+    makes every sibling visible.
+    """
+    names: set[str] = set()
+    node: exp.Expr | None = select
+    inside_with = False
+    while node is not None:
+        own = node.args.get("with_")
+        if own is not None and not inside_with:
+            names.update(cte.alias for cte in own.expressions)
+        inside_with = isinstance(node, exp.CTE)
+        parent = node.parent
+        if inside_with and isinstance(parent, exp.With):
+            for cte in parent.expressions:
+                if cte is node and not parent.args.get("recursive"):
+                    break
+                names.add(cte.alias)
+            parent = parent.parent
+        node = parent
+    return frozenset(names)
+
+
+def _output_name(node: exp.Expression) -> str:
+    """The name Postgres gives a select-list entry; empty when it is not worth a match."""
+    if isinstance(node, exp.Alias):
+        return node.alias
+    if isinstance(node, exp.Column | exp.Anonymous):
+        return node.name
+    if isinstance(node, exp.Cast | exp.Paren):
+        return _output_name(node.this)
+    if isinstance(node, exp.Dot):
+        return _output_name(node.expression)
+    if isinstance(node, exp.Subquery) and isinstance(node.this, exp.Select):
+        return _output_name(node.this.expressions[0])
+    return ""
 
 
 def _conjuncts(node: exp.Expression | None) -> Iterator[exp.Expression]:
@@ -151,7 +195,7 @@ def _column_of(node: object) -> tuple[exp.Column, str | None] | None:
         return None
     # A known function renders in capitals. Another one keeps its case, which matters when quoted.
     name = call["name"] if isinstance(node, exp.Anonymous) else call["name"].lower()
-    return (column, name) if _FUNCTION_RE.fullmatch(name) else None
+    return (column, name) if _FUNCTION_RE.fullmatch(name) and name not in _QUANTIFIERS else None
 
 
 def _predicate(node: exp.Expression, scope: _Scope) -> Predicate | None:
@@ -188,8 +232,9 @@ def _order_by(
 ) -> tuple[OrderKey, ...]:
     if order is None:
         return ()
-    # In ORDER BY an output name wins over a column of the same name.
-    outputs = {e.alias: e.this for e in root.selects if isinstance(e, exp.Alias)}  # type: ignore[attr-defined]
+    # In ORDER BY an unqualified name is an output of the select list first.
+    selected = root.expressions if isinstance(root, exp.Select) else []
+    outputs = {_output_name(e): e.this if isinstance(e, exp.Alias) else e for e in selected}
     keys = []
     for item in order.expressions:
         node = item.this
@@ -220,12 +265,11 @@ def _is_star(node: exp.Expression) -> bool:
 
 def parsed_query(tree: exp.Expression) -> ParsedQuery:
     """Read the parsed query of a ``select`` tree whose literals are already placeholders."""
-    ctes = frozenset(cte.alias for cte in tree.find_all(exp.CTE))
     root, order = tree, tree.args.get("order")
     while isinstance(root, exp.Subquery | exp.Paren):
         root = root.this
         order = order or root.args.get("order")
-    scopes = {id(s): _Scope(s, ctes) for s in tree.find_all(exp.Select, bfs=False)}
+    scopes = {id(s): _Scope(s, _visible_ctes(s)) for s in tree.find_all(exp.Select, bfs=False)}
     tables: dict[TableRef, None] = {}
     predicates = []
     for scope in scopes.values():

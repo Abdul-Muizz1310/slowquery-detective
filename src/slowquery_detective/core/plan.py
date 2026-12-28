@@ -48,6 +48,11 @@ class PlanNode(BaseModel):
     plans: tuple[PlanNode, ...] = Field(default=(), alias="Plans")
 
 
+# The model also builds by field name. No Postgres key is one of these, so a plan that
+# holds one is refused: ``plans`` would hide a subtree from _check_size().
+_FIELD_NAMES: Final = frozenset(PlanNode.model_fields)
+
+
 def _root(raw: object) -> dict[str, object]:
     """Return the root node of the forms ``EXPLAIN (FORMAT JSON)`` comes in."""
     if isinstance(raw, str):
@@ -80,6 +85,8 @@ def _check_size(root: dict[str, object]) -> None:
             raise PlanParseError(f"the plan is deeper than {MAX_DEPTH} nodes")
         if not isinstance(node, dict):
             raise PlanParseError("a plan node is not an object")
+        if not _FIELD_NAMES.isdisjoint(node):
+            raise PlanParseError("a plan node holds a key that EXPLAIN never writes")
         for value in node.values():
             for text in value if isinstance(value, list) else (value,):
                 if isinstance(text, str) and len(text) > MAX_STRING_CHARS:

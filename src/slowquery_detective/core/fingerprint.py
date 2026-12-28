@@ -29,6 +29,7 @@ from typing import Any, ClassVar, Final, Literal
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.postgres import Postgres
+from sqlglot.generators.postgres import PostgresGenerator
 from sqlglot.parsers.postgres import PostgresParser
 
 from slowquery_detective.core.query import ParsedQuery, parsed_query
@@ -179,17 +180,34 @@ def clear_caches() -> None:
 # --------------------------------------------------------------------------
 
 
+_OWN_SYNTAX: Final = frozenset(
+    {
+        "CAST", "EXTRACT", "JSON_OBJECT", "JSON_OBJECTAGG", "JSON_TABLE", "JSON_VALUE", "NORMALIZE",
+        "OVERLAY", "POSITION", "SUBSTRING", "TRIM", "XMLELEMENT", "XMLTABLE",
+    }
+)  # fmt: skip
+
+
 class _VerbatimCalls(Postgres):
     """The postgres dialect with every function call read as written.
 
     sqlglot maps calls it knows to nodes shared between dialects and renders
     those: ``sha512(a)`` would become ``sha256(a)``, and ``date_add`` would gain
-    text of its own. Calls with a syntax of their own (``extract(year from x)``,
-    ``cast``) keep their parsers.
+    text of its own. The calls Postgres gives a syntax of their own, such as
+    ``extract(year from x)``, keep their parsers. The generator keeps the arguments
+    of ``string_agg(DISTINCT a, b)`` as they are.
     """
 
     class Parser(PostgresParser):
         FUNCTIONS: ClassVar[dict[str, Any]] = {}
+        FUNCTION_PARSERS: ClassVar[dict[str, Any]] = {
+            name: parser
+            for name, parser in PostgresParser.FUNCTION_PARSERS.items()
+            if name in _OWN_SYNTAX
+        }
+
+    class Generator(PostgresGenerator):
+        MULTI_ARG_DISTINCT = True
 
 
 # The last word of each keyword sqlglot reads as a type, such as ``varchar`` and ``array``.
@@ -300,7 +318,7 @@ def _read_ast(
             if any(node.args.get("this") for node in tree.find_all(exp.Placeholder)):
                 return None
             tree = replace_literals(tree)
-            rendered = tree.sql(dialect="postgres", comments=False, normalize_functions=False)
+            rendered = tree.sql(dialect=_VerbatimCalls, comments=False, normalize_functions=False)
             if kind == "select":
                 write = tree.find(*_WRITES, bfs=False)
                 if write is not None:
