@@ -315,6 +315,10 @@ def test_P_14_the_canary_in_a_plan() -> None:
     [
         ("postgresql://app:hunter2@db.example.com/x", "S-1"),
         ("redis+tls://u:p@h", "S-1"),
+        ("redis://:hunter2@cache.example.com", "S-1"),  # no user name
+        ("postgresql://app:hun/ter2@db.example.com/x", "S-1"),  # a password that is not encoded
+        ("postgresql://app:hun@ter2@db.example.com/x", "S-1"),
+        ("postgresql://user:pass@h,postgresql://app:hun/ter2@h", "S-1"),
         ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sig", "S-2"),
         ("Authorization: Bearer abcdefghij0123456789", "S-3"),
         ("-----BEGIN RSA PRIVATE KEY-----", "S-4"),
@@ -358,6 +362,38 @@ def test_P_14_the_scan_finds(text: str, pattern: str) -> None:
 )
 def test_P_26_the_scan_lets_examples_pass(text: str) -> None:
     scan(text, ENV | {"A_TOKEN": "short", "HOME": "/", "PLAIN": "a short one"})
+
+
+@pytest.mark.parametrize(
+    "value", ['quo"ted-value', "back\\slash-value", "two\nlines-value", "käse-value"]
+)
+@pytest.mark.parametrize(
+    ("name", "pattern"), [("MY_TOKEN", "S-6"), ("HOME", "S-5"), ("SHOWCASE_CANARY", "S-7")]
+)
+@pytest.mark.parametrize("ascii_only", [True, False])
+@pytest.mark.parametrize("as_key", [True, False])
+def test_P_14_a_value_that_json_writes_in_another_way(
+    value: str, name: str, pattern: str, ascii_only: bool, as_key: bool
+) -> None:
+    inside = f"a {value} b"
+    document = {"cases": [{inside: 1} if as_key else {"note": inside}]}
+    with pytest.raises(BundleError) as caught:
+        scan(json.dumps(document, ensure_ascii=ascii_only), ENV | {name: value})
+    assert (caught.value.case_id, caught.value.item) == ("P-14", pattern)
+
+
+def test_P_14_a_password_that_json_writes_in_another_way() -> None:
+    with pytest.raises(BundleError, match="S-1"):
+        scan(json.dumps({"url": 'redis://:hun"t/er2@cache.example.com'}), ENV)
+
+
+def test_P_14_the_space_around_a_secret_is_not_part_of_it() -> None:
+    with pytest.raises(BundleError, match="S-6"):
+        scan("a value-of-the-token here", ENV | {"MY_TOKEN": "value-of-the-token\n"})
+
+
+def test_P_14_two_strings_are_not_one_url() -> None:
+    scan(json.dumps({"home": "https://example.com", "mail": "a:b@c"}), ENV)
 
 
 def test_P_14_a_scan_without_a_canary_is_no_scan() -> None:
