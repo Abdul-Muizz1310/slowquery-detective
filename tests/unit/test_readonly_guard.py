@@ -9,10 +9,13 @@ the composed worker path with a spying engine so no statement reaches the DB.
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import replace
+from typing import Any, cast
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from slowquery_detective.core.fingerprint import fingerprint
 from slowquery_detective.explain import ExplainJob, ExplainWorker, is_read_only_sql
 from slowquery_detective.store import InMemoryStoreWriter
 
@@ -68,10 +71,13 @@ def test_guard_rejects_non_read_only(sql: str) -> None:
 
 
 class _SpyEngine:
-    """Records every statement the worker sends to the database."""
+    """Records every EXPLAIN the worker sends to the database."""
 
     def __init__(self) -> None:
         self.seen: list[str] = []
+
+    async def dispose(self) -> None:
+        return None
 
     def connect(self) -> Any:
         seen = self.seen
@@ -83,16 +89,35 @@ class _SpyEngine:
             async def __aexit__(self, *_: object) -> None:
                 return None
 
+            async def execute(self, *_: object) -> None:
+                return None
+
+            async def rollback(self) -> None:
+                return None
+
             async def exec_driver_sql(self, stmt: str, _params: Any = None) -> Any:
-                seen.append(stmt)
+                if stmt != "SET TRANSACTION READ ONLY":
+                    seen.append(stmt)
 
                 class _R:
                     def scalar_one(self) -> list[dict[str, Any]]:
-                        return [{"Plan": {"Node Type": "Seq Scan"}}]
+                        node = {"Node Type": "Seq Scan", "Startup Cost": 0, "Total Cost": 1}
+                        return [{"Plan": node | {"Plan Rows": 1, "Plan Width": 1}}]
 
                 return _R()
 
         return _Conn()
+
+
+def _worker(engine: _SpyEngine) -> ExplainWorker:
+    return ExplainWorker(
+        create_async_engine("postgresql+asyncpg://u:p@127.0.0.1:1/db"),
+        InMemoryStoreWriter(),
+        _no_rules,
+        None,
+        engine_factory=lambda _url: cast(AsyncEngine, engine),
+        now=lambda: 0.0,
+    )
 
 
 def _no_rules(*_a: Any, **_k: Any) -> list[Any]:
@@ -101,25 +126,17 @@ def _no_rules(*_a: Any, **_k: Any) -> list[Any]:
 
 def _job(fid: str, canonical: str) -> ExplainJob:
     return ExplainJob(
-        fingerprint_id=fid,
-        canonical_sql=canonical,
+        fingerprint=replace(fingerprint(canonical), id=fid),
         statement=canonical.replace("?", "$1"),
         parameters=(1,),
         observed_ms=500.0,
-        recent_call_count=1,
         enqueued_at=0.0,
     )
 
 
 async def test_worker_never_explains_writes() -> None:
     engine = _SpyEngine()
-    worker = ExplainWorker(
-        engine=engine,
-        store=InMemoryStoreWriter(),
-        rules=_no_rules,
-        explainer=None,
-        now=lambda: 0.0,
-    )
+    worker = _worker(engine)
     writes = [
         "UPDATE users SET active = ? WHERE id = ?",
         "INSERT INTO users (name) VALUES (?)",
@@ -140,13 +157,7 @@ async def test_worker_never_explains_writes() -> None:
 
 async def test_worker_still_explains_selects() -> None:
     engine = _SpyEngine()
-    worker = ExplainWorker(
-        engine=engine,
-        store=InMemoryStoreWriter(),
-        rules=_no_rules,
-        explainer=None,
-        now=lambda: 0.0,
-    )
+    worker = _worker(engine)
     worker.submit(_job(FID, "SELECT * FROM orders WHERE user_id = ?"))
     await worker.process_pending()
-    assert engine.seen == ["EXPLAIN (FORMAT JSON) SELECT * FROM orders WHERE user_id = $1"]
+    assert engine.seen == ["EXPLAIN (FORMAT JSON, VERBOSE) SELECT * FROM orders WHERE user_id = $1"]

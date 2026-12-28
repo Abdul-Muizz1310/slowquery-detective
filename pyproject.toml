@@ -62,6 +62,8 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    # EX-07: a host engine on another dialect. Never imported by src/.
+    "aiosqlite>=0.20",
     "asyncpg>=0.30",
     "hypothesis>=6.115",
     "mypy>=1.13",
