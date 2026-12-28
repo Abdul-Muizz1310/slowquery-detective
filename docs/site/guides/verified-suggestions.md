@@ -24,8 +24,8 @@ no other connection sees them.
 
 ### Hosted Postgres
 
-Many providers offer HypoPG. Neon lists it among its extensions. HypoPG is not yet verified on Neon. The library's
-own tests run it on Postgres 16, 17 and 18.
+Many providers offer HypoPG. On Neon it was checked on 2026-12-28: Postgres 17.12 with HypoPG 1.4.6, through the pooled
+connection. The project's own role may create the extension. The library's own tests run it on Postgres 16, 17 and 18.
 
 ## Read a verdict
 
