@@ -226,6 +226,7 @@ def test_the_optional_case_may_be_missing() -> None:
         ("composite", lambda c: c["parameters"][0].update(position=2), "28h"),
         ("composite", lambda c: c["parameters"][0].update(value=5), "28h"),
         ("composite", lambda c: c["fingerprint"].update(scheme="2"), "28h"),
+        ("composite", lambda c: c["fingerprint"].update(scheme=1), "28h"),
         ("composite", lambda c: c["fingerprint"].update(extra=1), "28h"),
         ("composite", lambda c: c["findings"][0].update(sql=None), "28h"),
         ("composite", lambda c: c["findings"][0].update(source="human"), "28h"),
@@ -243,15 +244,76 @@ def test_P_28_a_case_with(name: str, change: Callable[[Any], object], item: str)
     expect(changed(lambda b: change(case(b, name))), "P-28", item)
 
 
-def test_P_28_optional_cases_are_sorted_and_come_last() -> None:
+def test_P_28_the_one_optional_case_comes_last_and_may_be_absent() -> None:
     def add(bundle: Any, name: str, at: int) -> None:
         extra = copy.deepcopy(case(bundle, "in_list_collapse"))
         extra["id"] = name
         bundle["payload"]["cases"].insert(at, extra)
 
-    validate_envelope(changed(lambda b: add(b, "another", 6)))
-    expect(changed(lambda b: add(b, "zebra", 6)), "P-28", "28a")
-    expect(changed(lambda b: add(b, "another", 0)), "P-28", "28a")
+    validate_envelope(changed(lambda b: b["payload"]["cases"].pop()))
+    expect(changed(lambda b: add(b, "zzz_invented", 7)), "P-28", "28a")  # no case of the contract
+    expect(
+        changed(lambda b: b["payload"]["cases"].insert(0, b["payload"]["cases"].pop())),
+        "P-28",
+        "28a",
+    )
+    expect(changed(lambda b: add(b, "in_list_collapse", 7)), "P-28", "28a")
+
+
+def _without_evidence(c: Any) -> None:
+    """A verdict without the costs that HypoPG gave."""
+    c["findings"][0]["verification"].update(est_cost_before=None, est_cost_after=None)
+    c["hypopg"] = None
+
+
+def test_P_10_a_verified_index_has_its_evidence() -> None:
+    expect(
+        changed(lambda b: _without_evidence(case(b, "function_index"))), "P-10", "function_index"
+    )
+
+
+def test_P_28_a_refusal_builds_nothing() -> None:
+    """A second finding must not turn the honest refusal into a success."""
+
+    def change(bundle: Any) -> None:
+        refusal, built = case(bundle, "honest_refusal"), case(bundle, "composite")
+        extra = copy.deepcopy(built["findings"][0])
+        refusal["rule_findings"].append(copy.deepcopy(built["rule_findings"][0]))
+        refusal["findings"].append(extra)
+        refusal["hypopg"] = copy.deepcopy(built["hypopg"]) | {"finding_index": 1}
+        refusal["timings"] = copy.deepcopy(built["timings"])
+        for key in ("ddl_executed", "plan_after_create_index", "est_cost_after_real_index"):
+            refusal[key] = copy.deepcopy(built[key])
+
+    expect(changed(change), "P-28", "28g: honest_refusal")
+
+
+def test_P_28_the_in_list_case_has_no_finding() -> None:
+    def change(bundle: Any) -> None:
+        source, target = case(bundle, "composite"), case(bundle, "in_list_collapse")
+        for key in ("rule_findings", "findings", "hypopg", "timings", "ddl_executed",
+                    "plan_after_create_index", "est_cost_after_real_index"):  # fmt: skip
+            target[key] = copy.deepcopy(source[key])
+
+    expect(changed(change), "P-28", "28g: in_list_collapse")
+
+
+def test_P_28_each_finding_comes_from_a_rule_finding() -> None:
+    def rename(bundle: Any) -> None:
+        case(bundle, "composite")["findings"][0]["rule_name"] = "another_rule"
+
+    expect(changed(rename), "P-28", "28h: composite: findings[0].rule_name")
+
+
+def test_P_23_the_keys_are_sorted() -> None:
+    """The contract's rule 7, also inside a plan."""
+    expect(dict(reversed(VALID.items())), "P-23")
+
+    def deep(bundle: Any) -> None:
+        plan = case(bundle, "composite")["plan_before"]
+        plan["Plan"] = dict(reversed(plan["Plan"].items()))
+
+    expect(changed(deep), "P-23", "Plan")
 
 
 @pytest.mark.parametrize(

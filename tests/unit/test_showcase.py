@@ -10,9 +10,12 @@ import copy
 import json
 import zipfile
 from collections.abc import Callable
+from contextlib import nullcontext
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+import lab_run
 import pytest
 from bundle_json import MANDATORY_CASES, BundleError, load_strict, write_rule5
 from lab_cases import CANARY_SQL, CASES, SHORT_IN_LIST, driver_value
@@ -442,3 +445,124 @@ def test_P_31_the_versions_of_the_wheel_and_the_pins() -> None:
 def test_P_31_other_versions_fail(changes: dict[str, Any]) -> None:
     with pytest.raises(BundleError, match="P-31"):
         showcase.check_versions(_versions(**changes), VERSION, PINS)
+
+
+# ---------------------------------------------------------------------------
+# Each check of the job stops the job (19.1, step 9)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def job(release: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A run whose lab is the contract's valid bundle. A test spoils ``evidence`` first."""
+    evidence: dict[str, Any] = {
+        "python": "3.12.1",
+        "engines": copy.deepcopy(VALID["engines"]),
+        "engine_settings": VALID["engine_settings"],
+        "passes": [copy.deepcopy(VALID["payload"]["cases"]) for _ in range(2)],
+    }
+    for case in (case for cases in evidence["passes"] for case in cases):
+        for finding in case["findings"]:
+            finding |= {"first_seen": BUILT_AT, "last_confirmed_at": BUILT_AT}
+    evidence["passes"][1][0]["timings"]["before_us"]["median_us"] = 4_321
+    monkeypatch.setattr(showcase, "_run_lab", lambda *_: evidence)
+    monkeypatch.setattr(showcase, "lab_environment", lambda *_: Path("python"))
+    monkeypatch.setattr(showcase, "browser_environment", lambda *_: Path("python"))
+    monkeypatch.setattr(showcase, "check_replay", lambda *_: None)
+    return evidence
+
+
+def _job(flags: dict[str, str]) -> tuple[int, Path]:
+    code = showcase.main(
+        [part for pair in flags.items() for part in pair], lab=lambda: nullcontext("dsn")
+    )
+    return code, Path(flags["--out"]) / f"showcase-slowquery-detective-{VERSION}.json"
+
+
+def test_SH_06_the_second_pass_is_published(job: dict[str, Any], release: dict[str, str]) -> None:
+    code, path = _job(release)
+    assert code == 0
+    cases = json.loads(path.read_bytes())["payload"]["cases"]
+    assert cases[0]["timings"]["before_us"]["median_us"] == 4_321
+
+
+def _both(change: Callable[[Any], object]) -> Callable[[dict[str, Any]], None]:
+    def spoil(evidence: dict[str, Any]) -> None:
+        for cases in evidence["passes"]:
+            change({case["id"]: case for case in cases})
+
+    return spoil
+
+
+@pytest.mark.parametrize(
+    ("spoil", "case_id"),
+    [
+        (lambda e: e["passes"][0][1]["rows"].update({"lab.orders": 1}), "SH-06"),
+        (lambda e: [cases.pop(0) for cases in e["passes"]], "P-02"),
+        (_both(lambda c: c["composite"]["findings"][0].update(rationale="for 4242")), "SH-05"),
+        (lambda e: e["engines"].update(sqlglot="30.36.0"), "P-24"),
+        (_both(lambda c: c["composite"].update(demonstrates="see /home/someone")), "P-14"),
+        (_both(lambda c: c["composite"]["findings"][0].update(rationale="x" * 1_500_000)), "P-08"),
+    ],
+)
+def test_a_check_that_fails_stops_the_job(
+    job: dict[str, Any],
+    release: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+    spoil: Callable[[dict[str, Any]], object],
+    case_id: str,
+) -> None:
+    spoil(job)
+    code, path = _job(release)
+    assert (code, path.exists()) == (1, False)
+    assert case_id in capsys.readouterr().err
+
+
+def test_P_03_a_wheel_that_changes_during_the_run_stops_the_job(
+    job: dict[str, Any],
+    release: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    [wheel] = Path(release["--dist"]).glob("*.whl")
+    written = showcase.write_rule5
+
+    def change(value: Any) -> bytes:
+        wheel.write_bytes(wheel.read_bytes() + b"x")
+        return written(value)
+
+    monkeypatch.setattr(showcase, "write_rule5", change)
+    code, path = _job(release)
+    assert (code, path.exists()) == (1, False)
+    assert "P-03" in capsys.readouterr().err
+
+
+def test_P_21_a_replay_that_differs_stops_the_job(
+    job: dict[str, Any],
+    release: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def differs(python: Path, envelope: Any, pins: Any) -> None:
+        raise BundleError("P-21", envelope["payload"]["cases"][0]["id"])
+
+    monkeypatch.setattr(showcase, "check_replay", differs)
+    code, path = _job(release)
+    assert (code, path.exists()) == (1, False)
+    assert "P-21: selective_seq_scan" in capsys.readouterr().err
+
+
+def test_P_09_the_lab_starts_with_the_check_of_its_library(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """This process imports the checkout, so the lab must refuse before it opens a connection."""
+    evidence = tmp_path / "evidence.json"
+    version = metadata.version("slowquery-detective")
+    monkeypatch.setenv(lab_run.DSN_VARIABLE, "postgresql://user:pass@127.0.0.1:1/none")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["lab_run.py", "--version", version, "--built-at", BUILT_AT, "--evidence", str(evidence)],
+    )
+    assert lab_run.main() == 1
+    assert "P-09" in capsys.readouterr().err
+    assert not evidence.exists()

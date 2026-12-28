@@ -253,6 +253,29 @@ async def test_SH_09_the_canary_passes_through_the_library(
     lab_run.check_canary_absent(list(cases.values()), canary)
 
 
+async def test_SH_09_a_pass_looks_for_the_canary_in_its_cases(
+    lab_dsn: str, direct: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def leaking(*_: object) -> dict[str, object]:
+        return {"fingerprint": {"id": fingerprint(CANARY_SQL).id}}
+
+    monkeypatch.setattr(lab_run, "run_case", leaking)
+    with pytest.raises(BundleError, match="SH-09"):
+        await lab_run.run_pass(lab_dsn, direct, lab_run.time_of(BUILT_AT), ENV)
+
+
+async def test_SH_06_the_lab_runs_two_passes(lab_dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    runs: list[str] = []
+
+    async def one(*_: object) -> list[dict[str, object]]:
+        runs.append("pass")
+        return [{"run": len(runs)}]
+
+    monkeypatch.setattr(lab_run, "run_pass", one)
+    evidence = await lab_run.run_lab(lab_dsn, lab_run.time_of(BUILT_AT), ENV)
+    assert evidence["passes"] == [[{"run": 1}], [{"run": 2}]]
+
+
 async def test_SH_09_a_scrubber_that_does_nothing_fails_the_job(
     host: lab_run.Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
