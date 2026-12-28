@@ -24,10 +24,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Any, ClassVar, Final, Literal
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.postgres import Postgres
+from sqlglot.parsers.postgres import PostgresParser
 
 from slowquery_detective.core.query import ParsedQuery, parsed_query
 from slowquery_detective.core.sqltext import (
@@ -42,6 +44,7 @@ FINGERPRINT_SCHEME: Final[int] = 2
 FingerprintPath = Literal["ast", "cheap", "keyword"]
 
 MAX_AST_CHARS: Final = 8_192  # a longer normalized text is not parsed
+MAX_TYPE_DEPTH: Final = 6  # Postgres's MAXDIM; see _type_depth()
 MAX_CANONICAL_CHARS: Final = 16_384  # a longer canonical text is stored cut
 MAX_KEY_CHARS: Final = 4_096  # a longer cache key is a digest
 _HASH_PREFIX: Final = b"slowquery-fingerprint/2\n"
@@ -175,6 +178,28 @@ def clear_caches() -> None:
 # The AST path
 # --------------------------------------------------------------------------
 
+
+class _VerbatimCalls(Postgres):
+    """The postgres dialect with every function call read as written.
+
+    sqlglot maps calls it knows to nodes shared between dialects and renders
+    those: ``sha512(a)`` would become ``sha256(a)``, and ``date_add`` would gain
+    text of its own. Calls with a syntax of their own (``extract(year from x)``,
+    ``cast``) keep their parsers.
+    """
+
+    class Parser(PostgresParser):
+        FUNCTIONS: ClassVar[dict[str, Any]] = {}
+
+
+# The last word of each keyword sqlglot reads as a type, such as ``varchar`` and ``array``.
+_TYPE_WORDS: Final = frozenset(
+    keyword.lower().split()[-1]
+    for keyword, token in Postgres.Tokenizer.KEYWORDS.items()
+    if token in PostgresParser.TYPE_TOKENS
+)
+_BRACKET_RE = re.compile(r'"(?:[^"]|"")*"|[()\[\]]')
+_LAST_WORD_RE = re.compile(r"[a-z0-9_]+\Z")
 _LITERAL_NODES: Final = (
     exp.Literal,
     exp.RawString,
@@ -233,6 +258,26 @@ def _lowercase(text: str) -> str:
     )
 
 
+def _type_depth(text: str) -> int:
+    """The deepest nesting of ``[`` and of calls named like a type, such as ``varchar(``.
+
+    sqlglot tries each of these as a type first and reads its content again when
+    it is none, so its cost doubles with each level.
+    """
+    counted: list[bool] = []  # the open brackets, innermost last
+    depth = deepest = 0
+    for m in _BRACKET_RE.finditer(text):
+        bracket = m.group()
+        if bracket in ("(", "["):
+            word = _LAST_WORD_RE.search(text, max(0, m.start() - 24), m.start())
+            counted.append(bracket == "[" or (word is not None and word.group() in _TYPE_WORDS))
+            depth += counted[-1]
+            deepest = max(deepest, depth)
+        elif bracket in (")", "]") and counted:
+            depth -= counted.pop()
+    return deepest
+
+
 def _read_ast(
     text: str, kind: StatementKind
 ) -> tuple[str, StatementKind, ParsedQuery | None] | None:
@@ -240,12 +285,17 @@ def _read_ast(
 
     Returns ``None`` when sqlglot cannot read the text, for any reason: a parse
     error, a stack it exhausts, a ``Command`` it falls back to, or a slice such
-    as ``a[: n]``, which it reads as a named placeholder.
+    as ``a[: n]``, which it reads as a named placeholder. Also for types nested
+    too deep to parse in bounded time, and for ``SELECT ... INTO``, a write.
     """
+    if _type_depth(text) > MAX_TYPE_DEPTH:
+        return None
     try:
         with quiet_parse():
-            tree = sqlglot.parse_one(text, read="postgres")
+            tree = sqlglot.parse_one(text, read=_VerbatimCalls)
             if not isinstance(tree, exp.Expression) or isinstance(tree, exp.Command):
+                return None
+            if tree.find(exp.Into) is not None:
                 return None
             if any(node.args.get("this") for node in tree.find_all(exp.Placeholder)):
                 return None

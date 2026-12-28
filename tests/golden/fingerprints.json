@@ -131,8 +131,8 @@
       "name": "interval_and_cast",
       "driver": "hand",
       "statement": "SELECT date_trunc('day', created_at), total::numeric(12, 2) FROM orders WHERE created_at > now() - interval '7 days'",
-      "id": "9b998464f6364d48",
-      "canonical_sql": "select date_trunc(?, created_at), cast(total as decimal(12, 2)) from orders where created_at > current_timestamp - interval ?"
+      "id": "ee56f42bf338a1a3",
+      "canonical_sql": "select date_trunc(?, created_at), cast(total as decimal(12, 2)) from orders where created_at > now() - interval ?"
     },
     {
       "name": "join_order_limit",
