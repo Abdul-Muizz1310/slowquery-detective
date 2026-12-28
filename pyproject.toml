@@ -34,7 +34,7 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.9",
-    "pydantic-settings>=2.6",
+    "pydantic-settings>=2.7",
     "sqlalchemy[asyncio]>=2.0.36",
     "sqlglot>=30.34.0,<31",
 ]
