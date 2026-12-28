@@ -36,7 +36,12 @@ _RELATION = text(
     "WHERE n.nspname = :schema AND c.relname = :name"
 )
 _COLUMNS = text(
-    "SELECT a.attname, pg_catalog.format_type(a.atttypid, NULL) AS type, s.n_distinct "
+    # A domain reads as its base type: that is what its functions and operators take.
+    "SELECT a.attname, s.n_distinct, pg_catalog.format_type(("
+    "WITH RECURSIVE base(oid, next) AS ("
+    "SELECT t.oid, t.typbasetype FROM pg_catalog.pg_type t WHERE t.oid = a.atttypid UNION ALL "
+    "SELECT t.oid, t.typbasetype FROM base JOIN pg_catalog.pg_type t ON t.oid = base.next"
+    ") SELECT oid FROM base WHERE next = 0), NULL) AS type "
     "FROM pg_catalog.pg_attribute a "
     "LEFT JOIN pg_catalog.pg_stats s ON s.schemaname = :schema AND s.tablename = :name "
     "AND s.attname = a.attname AND NOT s.inherited "
@@ -49,12 +54,15 @@ _INDEXES = text(
     "FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid "
     "JOIN pg_catalog.pg_am m ON m.oid = c.relam WHERE i.indrelid = :oid ORDER BY c.relname"
 )
+# Plain functions that return one value: pg_proc calls sum() and unnest() immutable too, and an
+# index can hold neither.
 _EXACT_FUNCTION = text(
     "SELECT CAST(provolatile AS text) FROM pg_catalog.pg_proc "
-    "WHERE oid = pg_catalog.to_regprocedure(:signature)"
+    "WHERE oid = pg_catalog.to_regprocedure(:signature) AND prokind = 'f' AND NOT proretset"
 )
 _OVERLOADS = text(
-    "SELECT coalesce(bool_and(provolatile = 'i'), false) FROM pg_catalog.pg_proc "
+    "SELECT coalesce(bool_and(provolatile = 'i' AND prokind = 'f' AND NOT proretset), false) "
+    "FROM pg_catalog.pg_proc "
     "WHERE proname = :name AND pronargs = 1"
 )
 _VOLATILITY: Final[dict[str, Volatility]] = {"i": "immutable", "s": "stable", "v": "volatile"}

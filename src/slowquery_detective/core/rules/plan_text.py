@@ -12,7 +12,7 @@ from collections.abc import Iterator
 import sqlglot
 from sqlglot import exp
 
-from slowquery_detective.core.fingerprint import quiet_parse
+from slowquery_detective.core.fingerprint import VerbatimCalls, quiet_parse
 from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.query import column_of, conjuncts
 from slowquery_detective.core.scrub import scrub_expression
@@ -23,7 +23,7 @@ _WORD_RE = re.compile(r'"((?:[^"]|"")+)"|([a-z_][a-z0-9_$]*)')
 def _parse(text: str) -> exp.Expression | None:
     try:
         with quiet_parse():
-            tree = sqlglot.parse_one(scrub_expression(text), read="postgres")
+            tree = sqlglot.parse_one(scrub_expression(text), read=VerbatimCalls)
     except Exception:  # the plan text is Postgres's; sqlglot may not know all of it
         return None
     return tree if isinstance(tree, exp.Expression) else None

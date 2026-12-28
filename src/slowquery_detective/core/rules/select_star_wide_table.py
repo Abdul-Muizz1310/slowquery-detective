@@ -19,7 +19,7 @@ class SelectStarWideTable:
             rule_name=self.name,
             source="rules",
             rationale=(
-                f"SELECT * returns {columns} columns. Name the columns the code reads: fewer bytes "
+                f"SELECT * puts out {columns} columns. Name the columns the code reads: fewer bytes "
                 f"to send, and an index that holds them all can answer alone."
             ),
             confidence=0.7,
