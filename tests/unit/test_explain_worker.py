@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import re
+import ssl
 import threading
 import time
 from collections.abc import Callable
@@ -21,8 +22,10 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, cast
 
+import asyncpg
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -774,8 +777,43 @@ def real_worker(host: AsyncEngine = HOST, **options: Any) -> ExplainWorker:
     return ExplainWorker(host, SpyStore(), RulesSpy([]), None, options=ExplainOptions(**options))
 
 
+async def test_EX_08_without_a_url_explain_connects_as_the_host_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A TLS context in ``connect_args`` and a password hook are no part of the engine's URL."""
+    seen: list[dict[str, Any]] = []
+
+    async def _connect(*_: object, **kwargs: Any) -> None:
+        seen.append(kwargs)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(asyncpg, "connect", _connect)
+    tls = ssl.create_default_context()
+    host = create_async_engine(
+        "postgresql+asyncpg://u:old@db.example.test/app",
+        connect_args={"ssl": tls, "server_settings": {"application_name": "host"}},
+    )
+
+    @event.listens_for(host.sync_engine, "do_connect")
+    def _rotate(_dialect: Any, _record: Any, _args: Any, params: dict[str, Any]) -> None:
+        params["password"] = "fresh"
+
+    w = real_worker(host)
+    w.submit(job())
+    await w.process_pending()
+    assert counted(w) == {"connect_failed": 1}
+    assert seen[-1]["ssl"] is tls
+    assert seen[-1]["password"] == "fresh"
+    assert seen[-1]["server_settings"] == {"application_name": "host"}
+    engine = w.explain_engine
+    assert engine is not None
+    assert engine.pool is not host.pool
+    assert (engine.pool.size(), engine.pool._max_overflow) == (1, 0)  # type: ignore[attr-defined]
+    await w.close()
+
+
 async def test_EX_10_each_start_has_a_new_engine(built: list[tuple[str, dict[str, Any]]]) -> None:
-    w = real_worker()
+    w = real_worker(url="postgresql://u:pw-secret@127.0.0.1:1/db")
     assert w.explain_engine is None
     await w.start()
     first = w.explain_engine
