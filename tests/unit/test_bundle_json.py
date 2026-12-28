@@ -117,10 +117,10 @@ def test_PK_15_the_lock_and_the_pins_name_the_same_engines() -> None:
     pins: Any = load_strict(data)
     validate_pins(pins)
     assert write_rule5(pins) == data
-    locked = {
-        package["name"]: package["version"]
-        for package in tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
-    }
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    if "options" in lock:  # uv notes how it was resolved: the lowest and highest lanes make one
+        pytest.skip("this lane resolved a lock of its own")
+    locked = {package["name"]: package["version"] for package in lock["package"]}
     assert pins["engines"] == {name: locked[name] for name in ("pydantic", "sqlglot")}
 
 
