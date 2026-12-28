@@ -36,7 +36,7 @@ async def authorize(request) -> bool:
 
 
 def trust_request(request) -> bool:
-    return request.state.principal == "bastion"
+    return request.state.principal == "gateway"
 
 
 url = os.environ["SLOWQUERY_STORE_URL"].replace("postgresql:", "postgresql+asyncpg:")
@@ -65,6 +65,8 @@ Fingerprint ids change. Old rows stay readable and leave with the retention peri
 ## 4. Update your configuration
 
 - **Loggers** are named `slowquery_detective.*`. They were `slowquery.*`.
+- **`sample_rate`** below 1 now thins out every statement that belongs to no trusted request. 0.2 kept each one that came with
+  an id, trusted or not.
 - **Settings** can move from code to `SLOWQUERY_*` variables. The arguments still work.
 - **`httpx`** is no longer installed with the library. Add it yourself if your app uses it.
 - **The LLM fallback** needs the `llm` extra, explicit models and an API key. See
@@ -75,6 +77,8 @@ Fingerprint ids change. Old rows stay readable and leave with the retention peri
 - `current_request_id`, `request_scope` and `slowquery_detective.tagging.RequestIdMiddleware` keep their import paths.
 - `install()` returns a `Detective`. Use it instead of `app.state.slowquery_store` and its siblings, which are gone.
 - Give each app its own engine. Two apps on one engine raise `ValueError`.
+- Import from the package root, `core`, `tagging`, `testing`, `verify` and `errors` only. The modules `fingerprint`,
+  `plan_scrub`, `schemas`, `rules`, `middleware`, `router` and `llm_explainer` are gone.
 - A store of your own needs the new `StoreWriter` methods. `check_store_contract` tells you when it is complete.
 
 ## 6. Read more

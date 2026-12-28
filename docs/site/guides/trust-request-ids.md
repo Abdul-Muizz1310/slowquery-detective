@@ -55,13 +55,18 @@ detective = install(
 Call `trust_current_request()` where you verify the caller, in a dependency, a middleware or a handler.
 
 ```python
+import secrets
+
 from fastapi import Depends, HTTPException, Request
 
 from slowquery_detective import trust_current_request
 
 
 def verified_partner(request: Request) -> None:
-    if request.headers.get("x-partner-key") != os.environ.get("PARTNER_KEY", "unset"):
+    expected = os.environ.get("PARTNER_KEY", "")
+    given = request.headers.get("x-partner-key", "")
+    # Without a key set, nobody is a partner.
+    if not expected or not secrets.compare_digest(given.encode(), expected.encode()):
         raise HTTPException(status_code=401)
     trust_current_request()
 

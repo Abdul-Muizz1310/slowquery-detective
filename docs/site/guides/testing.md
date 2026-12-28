@@ -9,7 +9,8 @@ A test can ask the library what a request did. That catches an N+1 in the pull r
 
 ## Count the statements of a request
 
-`request_statements` returns what a request ran, right after it ended. The in-memory store is enough.
+`request_statements` returns what a request ran, right after it ended. Give the test a store in memory of its own. Without
+`store=`, `SLOWQUERY_STORE_URL` decides, and a test would write into that database and find what the last run left there.
 
 ```python
 import os
@@ -19,7 +20,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from slowquery_detective import install, testing
+from slowquery_detective import InMemoryStoreWriter, install, testing
 
 url = os.environ["SLOWQUERY_STORE_URL"].replace("postgresql:", "postgresql+asyncpg:")
 engine = create_async_engine(url)
@@ -34,7 +35,13 @@ async def basket() -> int:
     return 12
 
 
-detective = install(shop, engine, service="shop", trust_request=lambda request: True)
+detective = install(
+    shop,
+    engine,
+    service="shop",
+    store=InMemoryStoreWriter(),
+    trust_request=lambda request: True,
+)
 
 
 async def statements_of(path: str):

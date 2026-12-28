@@ -21,7 +21,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from slowquery_detective import current_request_id, install, testing
+from slowquery_detective import InMemoryStoreWriter, current_request_id, install, testing
 
 url = os.environ["SLOWQUERY_STORE_URL"].replace("postgresql:", "postgresql+asyncpg:")
 billing_engine, shop_engine = create_async_engine(url), create_async_engine(url)
@@ -48,9 +48,15 @@ async def checkout() -> int:
 
 
 options = {"authorize": lambda request: True, "trust_request": lambda request: True}
-shop_detective = install(shop, shop_engine, service="shop", **options)
-billing_detective = install(billing, billing_engine, service="billing", **options)
+shop_detective = install(
+    shop, shop_engine, service="shop", store=InMemoryStoreWriter(), **options
+)
+billing_detective = install(
+    billing, billing_engine, service="billing", store=InMemoryStoreWriter(), **options
+)
 ```
+
+Each app keeps its results in memory here, so you can run this again and again. A real service passes `store_url=`.
 
 `current_request_id()` returns the id of the request that is running, or `None`. An engine reports to one app, so
 each service has its own.

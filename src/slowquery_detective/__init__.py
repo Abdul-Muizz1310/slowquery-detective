@@ -4,9 +4,9 @@ Public surface::
 
     from slowquery_detective import install
 
-    install(app, engine, service="paper-trail",
+    install(app, engine, service="shop",
             store_url=DATABASE_URL, authorize=verify_platform_token,
-            trust_request=lambda request: request.state.principal == "bastion")
+            trust_request=lambda request: request.state.principal == "gateway")
 
 Importing this module loads only the standard library, ``errors`` and
 ``tagging``. Every other public name loads on first attribute access

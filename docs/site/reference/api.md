@@ -177,9 +177,9 @@ Attach slowquery-detective to a FastAPI app and its async engine.
 
 ```python illustrative
 from slowquery_detective import install
-install(app, engine, service="paper-trail",
+install(app, engine, service="shop",
         store_url=settings.database_url, authorize=verify_platform_token,
-        trust_request=lambda request: request.state.principal == "bastion")
+        trust_request=lambda request: request.state.principal == "gateway")
 ```
 
 An argument left out comes from `settings`, else from its `SLOWQUERY_*` variable, else from the default. Without `authorize` every route answers 403. Without `trust_request` an `X-Request-Id` header counts only after `trust_current_request`.

@@ -6,7 +6,8 @@ order: 6
 ---
 
 The library logs to `slowquery_detective` and its children. The message of each record is a fixed event name, and the
-details are in `extra`, so you can filter on the name. No record holds a literal, a parameter, a URL or a key.
+details are in `extra`, so you can filter on the name. No record holds a literal, a parameter, a URL or a key. A traceback
+that comes from the database ends in the class of the error and its SQLSTATE, because its own words can quote a row.
 
 A failure can repeat with every statement. So each event is logged once, and then at most once a minute with `suppressed`:
 how many records were left out. The exceptions are the events of `install()` and the two `store` events.

@@ -78,6 +78,13 @@ Paste the connection string as your provider shows it. The library accepts `post
 `sslmode` into what asyncpg expects, and drops `channel_binding`, which asyncpg does not know. For a pooled Neon
 host, with `-pooler` in its name, it turns off prepared statement caching.
 
+That is for `store_url` only. The engine is yours, and SQLAlchemy passes every option in its URL to asyncpg. Replace
+`sslmode=require` with `ssl=require` there and leave `channel_binding` out:
+
+```text
+postgresql+asyncpg://user:pass@your-host/shop?ssl=require
+```
+
 ## Deploy it off first
 
 Set `SLOWQUERY_ENABLED=false` to ship the code without its effect. The library then attaches nothing, and only

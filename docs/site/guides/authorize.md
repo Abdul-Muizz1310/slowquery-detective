@@ -33,13 +33,13 @@ import secrets
 
 
 def has_token(request) -> bool:
-    expected = os.environ.get("SLOWQUERY_READ_TOKEN_FOR_DOCS", "")
+    expected = os.environ.get("QUERY_REPORT_TOKEN", "")
     given = request.headers.get("authorization", "").removeprefix("Bearer ")
     return bool(expected) and secrets.compare_digest(given.encode(), expected.encode())
 ```
 
-Choose a name for your variable that does not start with `SLOWQUERY_`. The library reports unknown variables with
-that prefix, because most of them are spelling mistakes.
+Do not give your own variable a name that starts with `SLOWQUERY_`. The library reports unknown variables with that prefix,
+because most of them are spelling mistakes.
 
 ## Your own login
 

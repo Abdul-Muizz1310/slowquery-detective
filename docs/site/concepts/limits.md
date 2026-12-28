@@ -39,7 +39,8 @@ Know these before you rely on the library.
 | Statements waiting for `EXPLAIN` | 256 |
 | Shapes in the in-memory store | 10,000, with 50,000 request rows |
 
-What does not fit is dropped and counted in the status.
+What waits for a write or for `EXPLAIN` and does not fit is dropped and counted in the status. The two tables of shapes make
+room instead: the shape that was used longest ago leaves, and nothing counts it.
 
 ## Request ids
 

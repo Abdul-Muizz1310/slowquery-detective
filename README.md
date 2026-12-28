@@ -13,8 +13,10 @@ planner whether it would use that index before it tells you.
 ## Install
 
 ```bash
-pip install "slowquery-detective[fastapi,postgres]"
+pip install "slowquery-detective[fastapi,postgres]==0.3.0rc1"
 ```
+
+0.3 is a release candidate, so name the version. A plain install still gives 0.2, whose `install()` takes other arguments.
 
 You need Python 3.12 or later, FastAPI, and an async SQLAlchemy 2 engine on Postgres.
 
@@ -78,7 +80,8 @@ walks through the whole way, from an empty database to a verified index.
   [Privacy](https://github.com/Abdul-Muizz1310/slowquery-detective/blob/main/docs/site/concepts/privacy.md) says how, and
   where the promise ends.
 - **It never breaks a request.** When its database is down, your app goes on and the library catches up.
-- **It never changes your schema.** You decide which index to build.
+- **It never touches your tables.** You decide which index to build. Its own data is in a schema named `slowquery`, which it
+  creates and migrates.
 
 ## Documentation
 

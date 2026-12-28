@@ -16,6 +16,9 @@ HypoPG must be installed on the server, and then in your database:
 CREATE EXTENSION hypopg;
 ```
 
+On a plain Postgres server only a superuser may do that. Many hosted services let the owner of the database do it. Afterwards the
+library needs no privilege for it.
+
 The library looks for the extension every ten minutes and never creates it. Nothing else is needed. The status route
 shows `explain.hypopg` as `available` once it is found.
 
