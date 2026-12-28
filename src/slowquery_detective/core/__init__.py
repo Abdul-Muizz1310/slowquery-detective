@@ -48,9 +48,17 @@ from slowquery_detective.core.schemas import (
     QueryRow,
     SampleOut,
     SuggestionOut,
+    SuggestionV1,
+    VerdictV1,
 )
 from slowquery_detective.core.scrub import scrub_expression, scrub_plan
 from slowquery_detective.core.sqltext import StatementKind
+from slowquery_detective.core.verdict import (
+    Finding,
+    Verdict,
+    VerificationReason,
+    VerificationStatus,
+)
 
 __all__ = [
     "FINGERPRINT_SCHEME",
@@ -60,6 +68,7 @@ __all__ = [
     "DdlCheckError",
     "ExistingIndex",
     "ExplainPlanOut",
+    "Finding",
     "Fingerprint",
     "FingerprintPath",
     "FunctionFacts",
@@ -84,7 +93,12 @@ __all__ = [
     "SuggestionKind",
     "SuggestionOut",
     "SuggestionSource",
+    "SuggestionV1",
     "TableRef",
+    "Verdict",
+    "VerdictV1",
+    "VerificationReason",
+    "VerificationStatus",
     "check_create_index",
     "default_rules",
     "fingerprint",

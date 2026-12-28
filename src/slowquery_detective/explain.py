@@ -23,13 +23,13 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, Protocol, get_args
 
 import sqlglot
-from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
@@ -38,18 +38,19 @@ from sqlglot import exp
 from slowquery_detective.catalog_lookup import CatalogLookup
 from slowquery_detective.core.catalog import CatalogFacts
 from slowquery_detective.core.fingerprint import Fingerprint, is_explainable, quiet_parse
-from slowquery_detective.core.plan import PlanNode, PlanParseError, parse_plan
+from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.rules import run_rules
 from slowquery_detective.core.rules.base import Rule, RuleContext, RuleSettings, Suggestion
 from slowquery_detective.core.scrub import scrub_plan
+from slowquery_detective.core.verdict import Finding, VerifySettings
 from slowquery_detective.pg_store import connect_args_for
 from slowquery_detective.store import StoreWriter
 from slowquery_detective.store_url import normalise_store_url
 from slowquery_detective.tagging import spawn_untagged
+from slowquery_detective.verify import Verifier, explain, read_only, read_plan
 
 _LOG = logging.getLogger("slowquery_detective.explain")
 
-EXPLAIN_PREFIX: Final = "EXPLAIN (FORMAT JSON, VERBOSE) "
 SUMMARY_INTERVAL_S: Final = 300.0
 
 ExplainState = Literal["enabled", "disabled_setting", "disabled_not_postgres"]
@@ -74,12 +75,6 @@ _SQLSTATE_OUTCOMES: Final[dict[str, ExplainOutcome]] = {
     "42883": "undefined_object",
     "42704": "undefined_object",
 }
-# The function form of SET LOCAL: transaction-local, so it holds behind a transaction-mode
-# pooler, and it takes bound parameters.
-_SET_TIMEOUTS = text(
-    "SELECT set_config('statement_timeout', :statement_timeout, true), "
-    "set_config('lock_timeout', :lock_timeout, true)"
-)
 
 # When the cooldown map grows past this many fingerprints, expired entries are
 # dropped, so it is bounded by the number of fingerprints explained recently.
@@ -158,6 +153,16 @@ class ExplainOptions:
     job_timeout_s: float = 10.0
     cooldown_s: float = 60.0
     queue_size: int = 256
+
+
+@dataclass(frozen=True, slots=True)
+class _Explained:
+    """What one job's transaction found."""
+
+    plan: PlanNode
+    stored_plan: dict[str, Any]  # scrubbed
+    catalog: CatalogFacts
+    findings: tuple[Finding, ...]
 
 
 class _JobError(Exception):
@@ -242,30 +247,13 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def _driver_parameters(parameters: Any) -> Any:
-    """Parameters as one execution: a tuple (positional) or a dict (named).
-
-    A list would be read by ``exec_driver_sql`` as several parameter sets.
-    """
-    if parameters is None or isinstance(parameters, tuple | dict):
-        return parameters
-    if isinstance(parameters, Mapping):
-        return dict(parameters)
-    if isinstance(parameters, Sequence) and not isinstance(parameters, str | bytes):
-        return tuple(parameters)
-    return None
-
-
-def _read_plan(raw: object) -> tuple[PlanNode, dict[str, Any]]:
+def _read_both(raw: object) -> tuple[PlanNode, dict[str, Any]]:
     """The typed plan the rules read, and the scrubbed JSON object the store keeps."""
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except ValueError:
-            raise PlanParseError("the plan is not JSON") from None
-    plan = parse_plan(raw)
-    top = raw[0] if isinstance(raw, list) else raw
-    assert isinstance(top, dict)  # parse_plan() accepted it
+    plan = read_plan(raw)
+    top = json.loads(raw) if isinstance(raw, str) else raw
+    if isinstance(top, list):
+        top = top[0]
+    assert isinstance(top, dict)  # read_plan() accepted it
     return plan, scrub_plan(top)
 
 
@@ -281,6 +269,7 @@ class ExplainWorker:
         *,
         options: ExplainOptions | None = None,
         rule_settings: RuleSettings | None = None,
+        verify_settings: VerifySettings | None = None,
         catalog: CatalogLookup | None = None,
         engine_factory: Callable[[AsyncEngine, str | None], AsyncEngine] = _private_engine,
         now: Callable[[], float] = time.monotonic,
@@ -302,6 +291,7 @@ class ExplainWorker:
         self._rules = tuple(rules)
         self._rule_settings = rule_settings or RuleSettings()
         self._catalog = catalog or CatalogLookup(now=now)
+        self.verifier = Verifier(verify_settings or VerifySettings(), now=now)
         self._explainer = explainer
         self._now = now
         self._wall_clock = wall_clock
@@ -534,80 +524,101 @@ class ExplainWorker:
             self._cool_down(fp.id)
             return
         try:
-            plan, cost, suggestions = await self._explain(job)
+            result = await self._explain(job)
         except _JobError as failure:
             self._count_failure(failure)
             self._cool_down(fp.id)
             return
         self._settle("ok")
 
-        if not suggestions and self._explainer is not None:
-            try:
-                extra = await self._explainer(fp.canonical_sql, plan, fingerprint_id=fp.id)
-            except Exception:
-                _LOG.error("slowquery.worker.explainer_error", exc_info=True)
-                extra = None
-            if extra is not None:
-                suggestions = (extra,)
+        findings = result.findings
+        if self._explainer is not None and not any(f.suggestion.index for f in findings):
+            findings += await self._ask_model(self._explainer, job, result)
 
         self._cool_down(fp.id)
         try:
-            await self._store.upsert_plan(fp.id, plan, cost, self._wall_clock())
+            await self._store.upsert_plan(
+                fp.id, result.stored_plan, result.plan.total_cost, self._wall_clock()
+            )
         except Exception:
             _LOG.error("slowquery.worker.store_upsert_plan_error", exc_info=True)
 
-        if suggestions:
+        if findings:
             try:
-                await self._store.insert_suggestions(fp.id, suggestions)
+                await self._store_findings(fp.id, findings)
             except Exception:
                 _LOG.error("slowquery.worker.store_insert_suggestions_error", exc_info=True)
 
-    async def _explain(
-        self, job: ExplainJob
-    ) -> tuple[dict[str, Any], float | None, tuple[Suggestion, ...]]:
-        """Run the job's transaction. Returns the scrubbed plan, its cost and the suggestions.
+    async def _store_findings(self, fingerprint_id: str, findings: Sequence[Finding]) -> None:
+        await self._store.insert_suggestions(fingerprint_id, [f.suggestion for f in findings])
 
-        Raises :class:`_JobError` for every way a job can end without a plan.
+    async def _ask_model(
+        self, explainer: ExplainerCallable, job: ExplainJob, result: _Explained
+    ) -> tuple[Finding, ...]:
+        """Ask the LLM, outside any transaction, and hold its index to the same check."""
+        fp = job.fingerprint
+        try:
+            suggestion = await explainer(fp.canonical_sql, result.stored_plan, fingerprint_id=fp.id)
+            if suggestion is None:
+                return ()
+            async with self._transaction() as conn:
+                await self.verifier.prepare(conn)
+                raw = await self._plan(conn, job)
+                baseline = await asyncio.to_thread(read_plan, raw)
+                return await self.verifier.verify(
+                    conn,
+                    job.statement,
+                    job.parameters,
+                    baseline,
+                    (suggestion,),
+                    fp.query,
+                    result.catalog,
+                )
+        except Exception as exc:
+            # The class only: a driver message can quote a parameter.
+            _LOG.error("slowquery.worker.explainer_error", extra={"error": type(exc).__name__})
+            return ()
+
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[AsyncConnection]:
+        """A connection of the private engine inside the job's envelope (spec 11.2).
+
+        Raises :class:`_JobError` for every way the transaction can end early.
         """
         engine = self._engine
         assert engine is not None
+        options = self._options
         connected = False
         try:
-            async with (
-                asyncio.timeout(self._options.job_timeout_s),
-                engine.connect() as conn,
-            ):
+            async with asyncio.timeout(options.job_timeout_s), engine.connect() as conn:
                 connected = True
-                try:
-                    await conn.exec_driver_sql("SET TRANSACTION READ ONLY")
-                    await conn.execute(
-                        _SET_TIMEOUTS,
-                        {
-                            "statement_timeout": f"{self._options.statement_timeout_ms}ms",
-                            "lock_timeout": f"{self._options.lock_timeout_ms}ms",
-                        },
-                    )
-                    raw = await self._plan(conn, job)
-                    # Parsing, scrubbing and the rules run off the event loop (H3).
-                    plan, stored = await asyncio.to_thread(_read_plan, raw)
-                    facts = await self._catalog.facts(conn, plan, job.fingerprint.query)
-                    suggestions = await asyncio.to_thread(
-                        self._advise, job.fingerprint, plan, facts
-                    )
-                    await conn.rollback()
-                except asyncio.CancelledError:
-                    # The server may still be busy with the statement: drop the connection.
-                    await conn.invalidate()
-                    raise
+                async with read_only(
+                    conn,
+                    statement_timeout_ms=options.statement_timeout_ms,
+                    lock_timeout_ms=options.lock_timeout_ms,
+                ):
+                    yield conn
         except Exception as exc:
             raise _failure(exc, connected=connected) from None
-        return stored, plan.total_cost, suggestions
+
+    async def _explain(self, job: ExplainJob) -> _Explained:
+        """Run the job's transaction: plan, look up the catalog, run the rules, verify."""
+        fp = job.fingerprint
+        async with self._transaction() as conn:
+            await self.verifier.prepare(conn)
+            raw = await self._plan(conn, job)
+            # Parsing, scrubbing and the rules run off the event loop (H3).
+            plan, stored = await asyncio.to_thread(_read_both, raw)
+            catalog = await self._catalog.facts(conn, plan, fp.query)
+            suggestions = await asyncio.to_thread(self._advise, fp, plan, catalog)
+            findings = await self.verifier.verify(
+                conn, job.statement, job.parameters, plan, suggestions, fp.query, catalog
+            )
+        return _Explained(plan, stored, catalog, findings)
 
     async def _plan(self, conn: AsyncConnection, job: ExplainJob) -> object:
-        """Ask the planner. ``conn`` is inside the job's transaction."""
-        statement = EXPLAIN_PREFIX + job.statement
-        result = await conn.exec_driver_sql(statement, _driver_parameters(job.parameters))
-        return result.scalar_one()
+        """The baseline EXPLAIN. ``conn`` is inside the job's transaction."""
+        return await explain(conn, job.statement, job.parameters)
 
     def _advise(
         self, fp: Fingerprint, plan: PlanNode, facts: CatalogFacts

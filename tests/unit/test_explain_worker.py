@@ -62,9 +62,12 @@ SEQ_PLAN: dict[str, Any] = {
 
 
 class EmptyResult:
-    """What a catalog query gives for a relation that does not exist."""
+    """What the catalogs give for a relation that does not exist, and for no HypoPG."""
 
     def one_or_none(self) -> None:
+        return None
+
+    def scalar_one_or_none(self) -> None:
         return None
 
 

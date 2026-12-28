@@ -89,8 +89,12 @@ class _SpyEngine:
             async def __aexit__(self, *_: object) -> None:
                 return None
 
-            async def execute(self, *_: object) -> None:
-                return None
+            async def execute(self, *_: object) -> Any:
+                class _Empty:
+                    def scalar_one_or_none(self) -> None:
+                        return None
+
+                return _Empty()
 
             async def rollback(self) -> None:
                 return None

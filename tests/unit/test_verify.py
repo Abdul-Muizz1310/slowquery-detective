@@ -67,6 +67,7 @@ async def test_HY_10_the_cap_keeps_the_most_confident(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(Verifier, "_probe", _probe)
     verifier, conn = Verifier(VerifySettings()), Connection()
+    await verifier.prepare(as_connection(conn))
     findings = await verifier.verify(
         as_connection(conn), SQL, (1,), node(), FIVE, fingerprint(SQL).query, CatalogFacts()
     )
