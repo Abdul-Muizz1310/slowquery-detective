@@ -103,6 +103,8 @@ class Runtime:
         self._pending: Batch = EMPTY_BATCH
         self._findings: dict[str, tuple[Finding, ...]] = {}  # traffic advice not in the store yet
         self._flush_lock = asyncio.Lock()
+        self._flushes_begun = 0
+        self._flush_ended = 0  # the number of the last flush that ran to its end
         self._start_lock = asyncio.Lock()
         self._ready = False
         self._last_sweep: float | None = None
@@ -327,46 +329,59 @@ class Runtime:
         return pending, findings
 
     async def flush(self) -> None:
-        """Write what the recorder holds. Touches the store only if there is data."""
+        """Write what the recorder holds. Touches the store only if there is data.
+
+        Calls that come together share one flush: a flush that took all that was
+        recorded before a call is that call's flush too, whether its write
+        succeeds or fails.
+        """
+        needs = self._flushes_begun + 1
+        if self._flush_lock.locked() and self.recorder.is_empty():
+            needs -= 1  # the flush in flight has it all
         async with self._flush_lock:
-            now = self._now()
-            taken = self.recorder.take()
-            # Kept until written: a failure or a cancellation below loses nothing. A write that
-            # committed just before its cancellation is counted twice, the safer side.
-            if not taken.is_empty():
-                self._taken.append(taken)
-            if self._taken:
-                self._pending, findings = await asyncio.to_thread(
-                    self._prepare, self._pending, tuple(self._taken), now
-                )
-                self._taken.clear()
-                for fingerprint_id, found in findings.items():
-                    if fingerprint_id in self._pending.fingerprints:  # so it has the same bound
-                        self._findings[fingerprint_id] = found
-            if self._pending.dropped:
-                self._dropped += self._pending.dropped
-                self._log.warning(
-                    "slowquery_detective.runtime.dropped",
-                    extra={"service": self.service, "dropped": self._pending.dropped},
-                )
-                self._pending = replace(self._pending, dropped=0)
-            self.buffer.expire(now)
-            if self._pending.is_empty() or not await self.ensure_ready():
+            if self._flush_ended >= needs:
                 return
-            try:
-                await self.store.write_batch(self.service, self._pending)
-            except Exception as exc:
-                self._outage.failed(exc)
-                return
-            self._pending = EMPTY_BATCH
-            self._outage.recovered()
-            self.last_flush_at = to_datetime(self._clock())
-            await self._write_findings()
-            if (
-                self._last_sweep is None
-                or self._clock() - self._last_sweep >= self._sweep_interval_s
-            ):
-                await self._sweep()
+            self._flushes_begun += 1
+            number = self._flushes_begun
+            await self._flush()
+            self._flush_ended = number  # not reached by a flush that was cancelled
+
+    async def _flush(self) -> None:
+        now = self._now()
+        taken = self.recorder.take()
+        # Kept until written: a failure or a cancellation below loses nothing. A write that
+        # committed just before its cancellation is counted twice, the safer side.
+        if not taken.is_empty():
+            self._taken.append(taken)
+        if self._taken:
+            self._pending, findings = await asyncio.to_thread(
+                self._prepare, self._pending, tuple(self._taken), now
+            )
+            self._taken.clear()
+            for fingerprint_id, found in findings.items():
+                if fingerprint_id in self._pending.fingerprints:  # so it has the same bound
+                    self._findings[fingerprint_id] = found
+        if self._pending.dropped:
+            self._dropped += self._pending.dropped
+            self._log.warning(
+                "slowquery_detective.runtime.dropped",
+                extra={"service": self.service, "dropped": self._pending.dropped},
+            )
+            self._pending = replace(self._pending, dropped=0)
+        self.buffer.expire(now)
+        if self._pending.is_empty() or not await self.ensure_ready():
+            return
+        try:
+            await self.store.write_batch(self.service, self._pending)
+        except Exception as exc:
+            self._outage.failed(exc)
+            return
+        self._pending = EMPTY_BATCH
+        self._outage.recovered()
+        self.last_flush_at = to_datetime(self._clock())
+        await self._write_findings()
+        if self._last_sweep is None or self._clock() - self._last_sweep >= self._sweep_interval_s:
+            await self._sweep()
 
     async def _write_findings(self) -> None:
         findings, self._findings = self._findings, {}

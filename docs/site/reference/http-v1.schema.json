@@ -1,0 +1,909 @@
+{
+  "$defs": {
+    "ExplainStatusV1": {
+      "additionalProperties": false,
+      "properties": {
+        "dropped": {
+          "title": "Dropped",
+          "type": "integer"
+        },
+        "hypopg": {
+          "enum": [
+            "available",
+            "missing",
+            "unknown",
+            "disabled"
+          ],
+          "title": "Hypopg",
+          "type": "string"
+        },
+        "hypopg_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Hypopg Version"
+        },
+        "outcomes": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Outcomes",
+          "type": "object"
+        },
+        "processed": {
+          "title": "Processed",
+          "type": "integer"
+        },
+        "queue_depth": {
+          "title": "Queue Depth",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "enabled",
+            "disabled_setting",
+            "disabled_not_postgres",
+            "disabled"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "hypopg",
+        "hypopg_version",
+        "queue_depth",
+        "processed",
+        "dropped",
+        "outcomes"
+      ],
+      "title": "ExplainStatusV1",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "LlmStatusV1": {
+      "additionalProperties": false,
+      "properties": {
+        "calls_per_hour": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Calls Per Hour"
+        },
+        "calls_this_hour": {
+          "title": "Calls This Hour",
+          "type": "integer"
+        },
+        "state": {
+          "enum": [
+            "disabled",
+            "enabled"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state",
+        "calls_this_hour",
+        "calls_per_hour"
+      ],
+      "title": "LlmStatusV1",
+      "type": "object"
+    },
+    "PlanV1": {
+      "additionalProperties": false,
+      "properties": {
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "est_total_cost": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Est Total Cost"
+        },
+        "plan_json": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Plan Json",
+          "type": "object"
+        }
+      },
+      "required": [
+        "plan_json",
+        "est_total_cost",
+        "captured_at"
+      ],
+      "title": "PlanV1",
+      "type": "object"
+    },
+    "QueryDetailV1": {
+      "additionalProperties": false,
+      "properties": {
+        "api_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Api Version",
+          "type": "string"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanV1"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query": {
+          "$ref": "#/$defs/QueryRowV1"
+        },
+        "recent_samples": {
+          "items": {
+            "$ref": "#/$defs/SampleV1"
+          },
+          "title": "Recent Samples",
+          "type": "array"
+        },
+        "service": {
+          "title": "Service",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "query",
+        "plan",
+        "recent_samples"
+      ],
+      "title": "QueryDetailV1",
+      "type": "object"
+    },
+    "QueryListV1": {
+      "additionalProperties": false,
+      "properties": {
+        "api_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Api Version",
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/QueryRowV1"
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Next Cursor"
+        },
+        "service": {
+          "title": "Service",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "items",
+        "next_cursor"
+      ],
+      "title": "QueryListV1",
+      "type": "object"
+    },
+    "QueryRowV1": {
+      "additionalProperties": false,
+      "properties": {
+        "call_count": {
+          "title": "Call Count",
+          "type": "integer"
+        },
+        "fingerprint": {
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "first_seen": {
+          "format": "date-time",
+          "title": "First Seen",
+          "type": "string"
+        },
+        "has_plan": {
+          "title": "Has Plan",
+          "type": "boolean"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "select",
+            "insert",
+            "update",
+            "delete",
+            "merge",
+            "utility",
+            "unknown"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "last_seen": {
+          "format": "date-time",
+          "title": "Last Seen",
+          "type": "string"
+        },
+        "max_ms": {
+          "title": "Max Ms",
+          "type": "number"
+        },
+        "mean_ms": {
+          "title": "Mean Ms",
+          "type": "number"
+        },
+        "p50_ms": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "P50 Ms"
+        },
+        "p95_ms": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "P95 Ms"
+        },
+        "p99_ms": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "P99 Ms"
+        },
+        "percentiles_window_s": {
+          "const": 60,
+          "default": 60,
+          "title": "Percentiles Window S",
+          "type": "integer"
+        },
+        "scheme": {
+          "enum": [
+            1,
+            2
+          ],
+          "title": "Scheme",
+          "type": "integer"
+        },
+        "suggestions": {
+          "items": {
+            "$ref": "#/$defs/SuggestionV1"
+          },
+          "title": "Suggestions",
+          "type": "array"
+        },
+        "total_ms": {
+          "title": "Total Ms",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "scheme",
+        "fingerprint",
+        "kind",
+        "first_seen",
+        "last_seen",
+        "call_count",
+        "total_ms",
+        "max_ms",
+        "mean_ms",
+        "p50_ms",
+        "p95_ms",
+        "p99_ms",
+        "has_plan",
+        "suggestions"
+      ],
+      "title": "QueryRowV1",
+      "type": "object"
+    },
+    "RecorderStatusV1": {
+      "additionalProperties": false,
+      "properties": {
+        "dropped_observations": {
+          "title": "Dropped Observations",
+          "type": "integer"
+        },
+        "pending_fingerprints": {
+          "title": "Pending Fingerprints",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "dropped_observations",
+        "pending_fingerprints"
+      ],
+      "title": "RecorderStatusV1",
+      "type": "object"
+    },
+    "RequestIdsStatusV1": {
+      "additionalProperties": false,
+      "properties": {
+        "dropped_request_ids": {
+          "title": "Dropped Request Ids",
+          "type": "integer"
+        },
+        "trust": {
+          "enum": [
+            "hook",
+            "manual",
+            "all"
+          ],
+          "title": "Trust",
+          "type": "string"
+        },
+        "untrusted_statements": {
+          "title": "Untrusted Statements",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "trust",
+        "untrusted_statements",
+        "dropped_request_ids"
+      ],
+      "title": "RequestIdsStatusV1",
+      "type": "object"
+    },
+    "RequestStatementV1": {
+      "additionalProperties": false,
+      "properties": {
+        "calls": {
+          "title": "Calls",
+          "type": "integer"
+        },
+        "fingerprint": {
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "first_seen": {
+          "format": "date-time",
+          "title": "First Seen",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "select",
+            "insert",
+            "update",
+            "delete",
+            "merge",
+            "utility",
+            "unknown"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "last_seen": {
+          "format": "date-time",
+          "title": "Last Seen",
+          "type": "string"
+        },
+        "max_ms": {
+          "title": "Max Ms",
+          "type": "number"
+        },
+        "n_plus_one": {
+          "title": "N Plus One",
+          "type": "boolean"
+        },
+        "scheme": {
+          "enum": [
+            1,
+            2
+          ],
+          "title": "Scheme",
+          "type": "integer"
+        },
+        "suggestions": {
+          "items": {
+            "$ref": "#/$defs/SuggestionV1"
+          },
+          "title": "Suggestions",
+          "type": "array"
+        },
+        "total_ms": {
+          "title": "Total Ms",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "scheme",
+        "fingerprint",
+        "kind",
+        "calls",
+        "total_ms",
+        "max_ms",
+        "first_seen",
+        "last_seen",
+        "n_plus_one",
+        "suggestions"
+      ],
+      "title": "RequestStatementV1",
+      "type": "object"
+    },
+    "RequestTotalsV1": {
+      "additionalProperties": false,
+      "properties": {
+        "calls": {
+          "title": "Calls",
+          "type": "integer"
+        },
+        "fingerprints": {
+          "title": "Fingerprints",
+          "type": "integer"
+        },
+        "total_ms": {
+          "title": "Total Ms",
+          "type": "number"
+        }
+      },
+      "required": [
+        "fingerprints",
+        "calls",
+        "total_ms"
+      ],
+      "title": "RequestTotalsV1",
+      "type": "object"
+    },
+    "RequestViewV1": {
+      "additionalProperties": false,
+      "properties": {
+        "api_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Api Version",
+          "type": "string"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        },
+        "service": {
+          "title": "Service",
+          "type": "string"
+        },
+        "statements": {
+          "items": {
+            "$ref": "#/$defs/RequestStatementV1"
+          },
+          "title": "Statements",
+          "type": "array"
+        },
+        "totals": {
+          "$ref": "#/$defs/RequestTotalsV1"
+        },
+        "truncated": {
+          "title": "Truncated",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "service",
+        "request_id",
+        "statements",
+        "totals",
+        "truncated"
+      ],
+      "title": "RequestViewV1",
+      "type": "object"
+    },
+    "RulesStatusV1": {
+      "additionalProperties": false,
+      "properties": {
+        "failures": {
+          "title": "Failures",
+          "type": "integer"
+        },
+        "names": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Names",
+          "type": "array"
+        }
+      },
+      "required": [
+        "names",
+        "failures"
+      ],
+      "title": "RulesStatusV1",
+      "type": "object"
+    },
+    "SampleV1": {
+      "additionalProperties": false,
+      "properties": {
+        "duration_ms": {
+          "title": "Duration Ms",
+          "type": "number"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Request Id"
+        },
+        "sampled_at": {
+          "format": "date-time",
+          "title": "Sampled At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "duration_ms",
+        "request_id",
+        "sampled_at"
+      ],
+      "title": "SampleV1",
+      "type": "object"
+    },
+    "StatusV1": {
+      "additionalProperties": false,
+      "description": "The library's health. Counters run from process start.",
+      "properties": {
+        "api_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Api Version",
+          "type": "string"
+        },
+        "enabled": {
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "explain": {
+          "$ref": "#/$defs/ExplainStatusV1"
+        },
+        "fingerprint_scheme": {
+          "title": "Fingerprint Scheme",
+          "type": "integer"
+        },
+        "library_version": {
+          "title": "Library Version",
+          "type": "string"
+        },
+        "llm": {
+          "$ref": "#/$defs/LlmStatusV1"
+        },
+        "recorder": {
+          "$ref": "#/$defs/RecorderStatusV1"
+        },
+        "request_ids": {
+          "$ref": "#/$defs/RequestIdsStatusV1"
+        },
+        "rules": {
+          "$ref": "#/$defs/RulesStatusV1"
+        },
+        "service": {
+          "title": "Service",
+          "type": "string"
+        },
+        "store": {
+          "$ref": "#/$defs/StoreStatusV1"
+        },
+        "thresholds": {
+          "$ref": "#/$defs/ThresholdsV1"
+        }
+      },
+      "required": [
+        "library_version",
+        "fingerprint_scheme",
+        "service",
+        "enabled",
+        "store",
+        "explain",
+        "recorder",
+        "request_ids",
+        "rules",
+        "llm",
+        "thresholds"
+      ],
+      "title": "StatusV1",
+      "type": "object"
+    },
+    "StoreStatusV1": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "memory",
+            "postgres",
+            "custom"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "last_flush_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Flush At"
+        },
+        "last_sweep_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Last Sweep At"
+        },
+        "retention_s": {
+          "title": "Retention S",
+          "type": "integer"
+        },
+        "schema_version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Schema Version"
+        },
+        "state": {
+          "enum": [
+            "starting",
+            "ready",
+            "unavailable",
+            "backoff",
+            "schema_too_new",
+            "disabled"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "state",
+        "schema_version",
+        "retention_s",
+        "last_flush_at",
+        "last_sweep_at"
+      ],
+      "title": "StoreStatusV1",
+      "type": "object"
+    },
+    "SuggestionV1": {
+      "additionalProperties": false,
+      "properties": {
+        "confidence": {
+          "title": "Confidence",
+          "type": "number"
+        },
+        "first_seen": {
+          "format": "date-time",
+          "title": "First Seen",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "index",
+            "rewrite",
+            "denormalize",
+            "partition"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "last_confirmed_at": {
+          "format": "date-time",
+          "title": "Last Confirmed At",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "plan",
+            "traffic"
+          ],
+          "title": "Origin",
+          "type": "string"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "rule_name": {
+          "title": "Rule Name",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "rules",
+            "llm"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "sql": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Sql"
+        },
+        "verification": {
+          "$ref": "#/$defs/VerdictV1"
+        }
+      },
+      "required": [
+        "rule_name",
+        "source",
+        "origin",
+        "kind",
+        "sql",
+        "rationale",
+        "confidence",
+        "verification",
+        "first_seen",
+        "last_confirmed_at"
+      ],
+      "title": "SuggestionV1",
+      "type": "object"
+    },
+    "ThresholdsV1": {
+      "additionalProperties": false,
+      "properties": {
+        "n_plus_one_min_calls": {
+          "title": "N Plus One Min Calls",
+          "type": "integer"
+        },
+        "threshold_ms": {
+          "title": "Threshold Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "threshold_ms",
+        "n_plus_one_min_calls"
+      ],
+      "title": "ThresholdsV1",
+      "type": "object"
+    },
+    "VerdictV1": {
+      "additionalProperties": false,
+      "properties": {
+        "est_cost_after": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Est Cost After"
+        },
+        "est_cost_before": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Est Cost Before"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "extension_missing",
+                "verification_disabled",
+                "planner_did_not_use_index",
+                "cost_reduction_below_margin",
+                "baseline_cost_below_minimum",
+                "low_selectivity",
+                "no_statistics",
+                "verification_failed",
+                "verification_cap"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        },
+        "status": {
+          "enum": [
+            "verified",
+            "unverified",
+            "not_applicable"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "reason",
+        "est_cost_before",
+        "est_cost_after"
+      ],
+      "title": "VerdictV1",
+      "type": "object"
+    }
+  },
+  "title": "slowquery-detective HTTP v1"
+}

@@ -285,6 +285,10 @@ class Recorder:
         """Observations dropped since the last :meth:`take`."""
         return self._dropped
 
+    def is_empty(self) -> bool:
+        """True when nothing was recorded since the last :meth:`take`."""
+        return not (self._fps or self._dropped)
+
     def fingerprint_ids(self) -> frozenset[str]:
         """The fingerprints recorded since the last :meth:`take`."""
         with self._lock:

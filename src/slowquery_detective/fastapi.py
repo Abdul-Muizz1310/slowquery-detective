@@ -26,18 +26,23 @@ parameters and an unauthorized caller gets 403, never 422.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import inspect
+import json
 import logging
+import math
 import re
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
-from typing import Annotated, Any, Final, TypeVar
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Annotated, Any, Final, Literal, TypeVar
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Scope
@@ -48,7 +53,11 @@ from slowquery_detective.core import default_rules
 from slowquery_detective.core.rules.base import Rule, Suggestion
 from slowquery_detective.core.schemas import (
     QueryDetail,
+    QueryDetailV1,
+    QueryKind,
+    QueryListV1,
     QueryRow,
+    RequestViewV1,
     StatusV1,
     legacy_detail,
     legacy_request_row,
@@ -63,8 +72,18 @@ from slowquery_detective.pg_store import PostgresStoreWriter
 from slowquery_detective.recorder import Recorder
 from slowquery_detective.runtime import Runtime, StoreUnavailableError
 from slowquery_detective.settings import SlowquerySettings, effective_settings, unknown_variables
-from slowquery_detective.store import InMemoryStoreWriter, ListQuery, StoreWriter
-from slowquery_detective.tagging import REQUEST_ID_PATTERN, RequestIdMiddleware
+from slowquery_detective.store import (
+    InMemoryStoreWriter,
+    ListOrder,
+    ListQuery,
+    PageKey,
+    StoreWriter,
+)
+from slowquery_detective.tagging import (
+    REQUEST_ID_PATTERN,
+    RequestIdMiddleware,
+    parse_request_id,
+)
 
 _LOG = logging.getLogger("slowquery_detective.fastapi")
 
@@ -75,6 +94,58 @@ _T = TypeVar("_T")
 
 _FINGERPRINT_ID: Final = re.compile(r"[0-9a-f]{16}")
 MAX_REQUEST_STATEMENTS: Final = 500
+
+
+def _filter_digest(query: ListQuery) -> str:
+    """A cursor belongs to one set of filters: this names it."""
+    filters = {
+        "since": None if query.since is None else query.since.isoformat(),
+        "min_max_ms": query.min_max_ms,
+        "has_suggestion": query.has_suggestion,
+        "has_plan": query.has_plan,
+        "kind": query.kind,
+    }
+    pairs = "\n".join(f"{name}={value}" for name, value in sorted(filters.items()))
+    return hashlib.sha256(pairs.encode()).hexdigest()[:16]
+
+
+def encode_cursor(key: PageKey, query: ListQuery) -> str:
+    """The end of a page as base64url JSON, without padding (spec 08, section 15.1)."""
+    value = key.value.isoformat() if isinstance(key.value, datetime) else key.value
+    cursor = {"v": 1, "o": query.order, "k": value, "i": key.id, "f": _filter_digest(query)}
+    raw = json.dumps(cursor, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+class _Cursor(BaseModel):
+    """What a cursor must hold. ``k`` is a number, or a datetime with its offset."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    v: Literal[1]
+    o: str
+    k: float | str
+    i: Annotated[str, Field(pattern=r"^[0-9a-f]{16}$")]
+    f: str
+
+
+def decode_cursor(cursor: str, query: ListQuery) -> PageKey:
+    """Read a cursor made for the same order and filters. Anything else is a ``ValueError``."""
+    padded = cursor.encode("ascii") + b"=" * (-len(cursor) % 4)
+    raw = base64.b64decode(padded, altchars=b"-_", validate=True)
+    parsed = _Cursor.model_validate_json(raw)
+    if type(json.loads(raw)["v"]) is not int:
+        raise ValueError("the version is not a number")
+    if (parsed.o, parsed.f) != (query.order, _filter_digest(query)):
+        raise ValueError("the cursor belongs to another list")
+    if query.order != "last_seen":
+        if isinstance(parsed.k, str) or not math.isfinite(parsed.k):
+            raise ValueError("the key is not a number")
+        return PageKey(parsed.k, parsed.i)
+    value = datetime.fromisoformat(parsed.k) if isinstance(parsed.k, str) else None
+    if value is None or value.tzinfo is None:
+        raise ValueError("the key is not a time with an offset")
+    return PageKey(value, parsed.i)
 
 
 def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter:
@@ -106,11 +177,11 @@ def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter
         assert detective._runtime is not None  # _enabled ran
         return detective._runtime
 
-    async def _answer(read: Awaitable[_T]) -> _T:
+    async def _answer(read: Awaitable[_T], unavailable: str = "slowquery store unavailable") -> _T:
         try:
             return await read
         except StoreUnavailableError:
-            raise HTTPException(status_code=503, detail="slowquery store unavailable") from None
+            raise HTTPException(status_code=503, detail=unavailable) from None
 
     router = APIRouter(dependencies=[Depends(_authorized)], include_in_schema=False)
 
@@ -119,6 +190,77 @@ def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter
         return await detective.status()
 
     reads = [Depends(_enabled)]
+
+    @router.get("/v1/queries", response_model=QueryListV1, dependencies=reads)
+    async def v1_queries(
+        order: Annotated[ListOrder, Query()] = "total_ms",
+        since: Annotated[AwareDatetime | None, Query()] = None,
+        min_max_ms: Annotated[float | None, Query(ge=0.0, allow_inf_nan=False)] = None,
+        has_suggestion: Annotated[bool | None, Query()] = None,
+        has_plan: Annotated[bool | None, Query()] = None,
+        kind: Annotated[QueryKind | None, Query()] = None,
+        limit: Annotated[int, Query(ge=1, le=500)] = 50,
+        cursor: Annotated[str | None, Query(max_length=512)] = None,
+    ) -> QueryListV1:
+        query = ListQuery(
+            order=order,
+            since=since,
+            min_max_ms=min_max_ms,
+            has_suggestion=has_suggestion,
+            has_plan=has_plan,
+            kind=kind,
+            limit=limit,
+        )
+        if cursor is not None:
+            try:
+                query = replace(query, cursor=decode_cursor(cursor, query))
+            except ValueError:
+                raise HTTPException(status_code=422, detail="invalid cursor") from None
+        runtime = _runtime()
+        page = await _answer(
+            runtime.read(lambda s: s.list_queries(runtime.service, query)), "store_unavailable"
+        )
+        return QueryListV1(
+            service=runtime.service,
+            items=page.items,
+            next_cursor=None if page.next_key is None else encode_cursor(page.next_key, query),
+        )
+
+    @router.get("/v1/queries/{fingerprint_id}", response_model=QueryDetailV1, dependencies=reads)
+    async def v1_query(fingerprint_id: str) -> QueryDetailV1:
+        runtime = _runtime()
+        if _FINGERPRINT_ID.fullmatch(fingerprint_id) is None:
+            raise HTTPException(status_code=404, detail="not found")
+        detail = await _answer(
+            runtime.read(lambda s: s.get_query(runtime.service, fingerprint_id)),
+            "store_unavailable",
+        )
+        if detail is None:
+            raise HTTPException(status_code=404, detail="not found")
+        return QueryDetailV1(
+            service=runtime.service,
+            query=detail.query,
+            plan=detail.plan,
+            recent_samples=detail.recent_samples,
+        )
+
+    @router.get("/v1/requests/{request_id}", response_model=RequestViewV1, dependencies=reads)
+    async def v1_request(request_id: str) -> RequestViewV1:
+        runtime = _runtime()
+        if parse_request_id(request_id) is None:
+            raise HTTPException(status_code=404, detail="not found")
+        view = await _answer(
+            runtime.request_view(request_id, limit=MAX_REQUEST_STATEMENTS), "store_unavailable"
+        )
+        return RequestViewV1(
+            service=runtime.service,
+            request_id=request_id,
+            statements=view.statements,
+            totals=view.totals,
+            truncated=view.truncated,
+        )
+
+    # The 0.2 routes: the same data in the exact 0.2 shapes.
 
     @router.get("/queries", response_model=list[QueryRow], dependencies=reads)
     async def list_queries(

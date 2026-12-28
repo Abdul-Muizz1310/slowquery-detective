@@ -1,16 +1,17 @@
-"""Response models for the read routes — spec 07 cases 24-25 (interface I-2).
+"""The response models: v1 (spec 08, section 15.2) and the exact 0.2 shapes.
 
-``QueryRow`` carries exactly the fields interface I-2 pins; ``extra="forbid"``
-keeps it that way. ``fingerprint`` is the canonical (literal-free) SQL.
+``extra="forbid"`` keeps each model at the fields its spec lists. ``fingerprint``
+is the canonical, literal-free SQL.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, JsonValue
+from pydantic.json_schema import models_json_schema
 
 from slowquery_detective.core.rules.base import SuggestionKind, SuggestionSource
 from slowquery_detective.core.verdict import Finding, VerificationReason, VerificationStatus
@@ -161,6 +162,36 @@ class RequestTotalsV1(BaseModel):
     fingerprints: int
     calls: int
     total_ms: float
+
+
+class QueryListV1(BaseModel):
+    model_config = _FROZEN
+
+    api_version: Literal["1"] = "1"
+    service: str
+    items: tuple[QueryRowV1, ...]
+    next_cursor: str | None  # None on the last page
+
+
+class QueryDetailV1(BaseModel):
+    model_config = _FROZEN
+
+    api_version: Literal["1"] = "1"
+    service: str
+    query: QueryRowV1
+    plan: PlanV1 | None
+    recent_samples: tuple[SampleV1, ...]  # at most 20, newest first
+
+
+class RequestViewV1(BaseModel):
+    model_config = _FROZEN
+
+    api_version: Literal["1"] = "1"
+    service: str
+    request_id: str
+    statements: tuple[RequestStatementV1, ...]  # by first_seen, then id; at most 500
+    totals: RequestTotalsV1  # of the whole request, also when the list is cut
+    truncated: bool
 
 
 StoreKind = Literal["memory", "postgres", "custom"]
@@ -335,3 +366,12 @@ def legacy_detail(row: QueryRowV1, plan: PlanV1 | None, samples: Sequence[Sample
             for s in samples
         ],
     )
+
+
+def json_schema() -> dict[str, Any]:
+    """The JSON Schema of the v1 bodies, as ``docs/site/reference/http-v1.schema.json`` holds it."""
+    models = (QueryListV1, QueryDetailV1, RequestViewV1, StatusV1)
+    _, schema = models_json_schema(
+        [(model, "serialization") for model in models], title="slowquery-detective HTTP v1"
+    )
+    return schema
