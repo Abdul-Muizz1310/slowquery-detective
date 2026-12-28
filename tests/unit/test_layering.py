@@ -11,6 +11,7 @@ import logging
 import subprocess
 import sys
 import textwrap
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -371,7 +372,10 @@ def _sources() -> list[Path]:
     return sorted(p for p in SRC.rglob("*.py"))
 
 
-def _violations() -> tuple[set[tuple[str, str]], dict[str, set[str]]]:
+def _violations(
+    imports: Mapping[str, Sequence[str]] | None = None,
+) -> tuple[set[tuple[str, str]], dict[str, set[str]]]:
+    """What breaks the layer table. ``imports`` adds imports to a module, to test the scanner."""
     bad: set[tuple[str, str]] = set()
     graph: dict[str, set[str]] = {}
     for path in _sources():
@@ -381,7 +385,8 @@ def _violations() -> tuple[set[tuple[str, str]], dict[str, set[str]]]:
             continue  # the root imports lazily; checked by the subprocess tests
         assert layer is not None, f"{module}: not in the layer table of spec 4.5"
         edges = graph.setdefault(module, set())
-        for target, _line in _scan(path):
+        added = () if imports is None else imports.get(module, ())
+        for target in [*(name for name, _ in _scan(path)), *added]:
             rel = _first_party(target)
             if rel is not None:
                 if module in _STDLIB_ONLY and rel != module:
@@ -455,6 +460,27 @@ def _cycles(graph: dict[str, set[str]]) -> list[set[str]]:
 def test_API_04_layering_rule_holds() -> None:
     bad, _ = _violations()
     assert not bad, f"layering violations: {sorted(bad)}"
+
+
+@pytest.mark.parametrize(
+    ("module", "target"),
+    [
+        ("core.plan", "slowquery_detective.store"),  # core knows no store
+        ("core.fingerprint", "sqlalchemy"),
+        ("core.sqltext", "slowquery_detective.core.plan"),  # the tokenizer imports nothing of ours
+        ("core.sqltext", "sqlglot"),
+        ("tagging", "slowquery_detective.core"),
+        ("runtime", "slowquery_detective.fastapi"),
+        ("runtime", "fastapi"),
+        ("verify", "slowquery_detective.testing"),
+        ("store", "slowquery_detective"),
+        ("explain", "httpx"),
+        ("store", "slowquery_detective.missing"),
+    ],
+)
+def test_API_04_an_upward_import_is_caught(module: str, target: str) -> None:
+    bad, _ = _violations({module: [target]})
+    assert {name for name, _ in bad} == {module}
 
 
 def test_API_04_no_first_party_import_cycles() -> None:
