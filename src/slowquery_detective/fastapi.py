@@ -186,6 +186,7 @@ def decode_cursor(cursor: str, query: ListQuery) -> PageKey:
 
 def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter:
     """The routes of one install. Every one of them asks ``authorize`` first."""
+    log = RateLimitedLog(_LOG)
 
     async def _authorized(request: Request) -> None:
         if authorize is None:
@@ -198,7 +199,7 @@ def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter
             raise
         except Exception as exc:
             # Class only: a verifier's message may quote the credential.
-            _LOG.warning(
+            log.warning(
                 "slowquery_detective.router.authorize_failed", extra={"error": type(exc).__name__}
             )
             raise HTTPException(status_code=403, detail="forbidden") from None

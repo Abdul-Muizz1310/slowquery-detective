@@ -87,9 +87,11 @@ def test_a_database_error_is_logged_without_its_words(
 ) -> None:
     """Postgres quotes the row it refused: DETAIL: Failing row contains (...)."""
 
+    refused = DriverError("DETAIL: Failing row contains (zqrow)")
+
     def write() -> None:
         try:
-            raise WrappedError(DriverError("DETAIL: Failing row contains (zqrow)"))
+            raise WrappedError(refused)
         except WrappedError as exc:
             if nested:
                 raise RuntimeError("the write failed") from exc
