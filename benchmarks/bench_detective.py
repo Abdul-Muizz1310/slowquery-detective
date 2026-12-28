@@ -183,7 +183,7 @@ def _listener_runtime() -> tuple[Runtime, Callable[[], None]]:
         store=store,
         recorder=Recorder(threshold_ms=1e9),
         buffer=buffer,
-        worker=ExplainWorker(engine, store, default_rules(), None),
+        worker=ExplainWorker(engine, store, default_rules(), None, service="bench"),
         retention_s=3_600,
     )
     attach(engine, buffer, on_record=runtime.observe)
@@ -256,14 +256,14 @@ def build_cases() -> list[BenchCase]:
     cases.append(
         BenchCase(
             name="recorder:observe (untagged)",
-            fn=lambda: HOT_RECORDER.observe(_HOT_FP, _HOT_SQL, 12.5, None),
+            fn=lambda: HOT_RECORDER.observe(_HOT_FP, _HOT_SQL, 12.5, None, "select"),
             iterations=200_000,
         )
     )
     cases.append(
         BenchCase(
             name="recorder:observe (tagged)",
-            fn=lambda: HOT_RECORDER.observe(_HOT_FP, _HOT_SQL, 12.5, "req-1"),
+            fn=lambda: HOT_RECORDER.observe(_HOT_FP, _HOT_SQL, 12.5, "req-1", "select"),
             iterations=200_000,
         )
     )

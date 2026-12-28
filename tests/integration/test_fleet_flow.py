@@ -24,6 +24,7 @@ from testcontainers.community.postgres import PostgresContainer
 
 import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import install
+from slowquery_detective.store import QueryDetailData
 
 pytestmark = pytest.mark.integration
 
@@ -370,6 +371,14 @@ async def test_53_shutdown_flushes_and_leaves_the_host_engine_usable(
 # ---------------------------------------------------------------------------
 
 
+async def stored(app: FastAPI, fingerprint_id: str) -> QueryDetailData:
+    """What the store holds, verdicts included."""
+    runtime = app.state.slowquery_runtime
+    detail = await runtime.store.get_query(runtime.service, fingerprint_id)
+    assert detail is not None
+    return detail
+
+
 async def test_llm_fallback_gets_a_scrubbed_plan_and_its_suggestion_is_served(
     engine: AsyncEngine, pg: PostgresContainer
 ) -> None:
@@ -397,19 +406,21 @@ async def test_llm_fallback_gets_a_scrubbed_plan_and_its_suggestion_is_served(
             (row,) = [r for r in await by_request(c, "R-llm") if "pg_sleep" in r["fingerprint"]]
 
             async def _has_suggestion() -> bool:
-                body = (await c.get(f"/_slowquery/queries/{row['id']}")).json()
-                return bool(body["suggestions"])
+                return bool((await stored(app, row["id"])).query.suggestions)
 
             await eventually(_has_suggestion)
-            detail = (await c.get(f"/_slowquery/queries/{row['id']}")).json()
+            [s] = (await stored(app, row["id"])).query.suggestions
+            served = (await c.get(f"/_slowquery/queries/{row['id']}")).json()
     assert route.call_count == 1
     sent = route.calls[0].request.content.decode()
     assert SECRET not in sent
     assert "fleet_orders" in sent
-    (s,) = detail["suggestions"]
-    assert s["source"] == "llm"
+    assert (s.source, s.rule_name) == ("llm", "llm_fallback")
+    # This database has no HypoPG, so the index is unverified and the 0.2 route hides it.
+    assert s.verification.reason == "extension_missing"
+    assert served["suggestions"] == []
     # The model's DDL is read into a candidate and rendered by the library.
-    assert s["sql"] == (
+    assert s.sql == (
         'CREATE INDEX CONCURRENTLY IF NOT EXISTS "ix_fleet_orders_note" '
         'ON "public"."fleet_orders" USING btree ("note");'
     )
@@ -444,8 +455,7 @@ async def test_llm_fallback_still_works_in_a_second_lifespan(
                 (row,) = [r for r in await by_request(c, rid) if "pg_sleep" in r["fingerprint"]]
 
                 async def _has_suggestion(fid: str = row["id"]) -> bool:
-                    body = (await c.get(f"/_slowquery/queries/{fid}")).json()
-                    return bool(body["suggestions"])
+                    return bool((await stored(app, fid)).query.suggestions)
 
                 await eventually(_has_suggestion)
     assert route.call_count == 2

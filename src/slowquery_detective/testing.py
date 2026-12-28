@@ -124,9 +124,7 @@ async def _st_09(store: StoreWriter) -> None:
             await store.upsert_plan(service, i, {"Plan": {}}, 1.0, at)
             await store.replace_plan_suggestions(service, i, [_finding("r")], at)
     # An old plan, sample and suggestion of a fingerprint that is still in use.
-    await store.write_batch(
-        _ONE, Batch(fingerprints={_D: _fingerprint(last=cutoff)}, samples=())
-    )
+    await store.write_batch(_ONE, Batch(fingerprints={_D: _fingerprint(last=cutoff)}, samples=()))
     await store.upsert_plan(_ONE, _D, {"Plan": {}}, 1.0, times[_A])
     await store.replace_plan_suggestions(_ONE, _D, [_finding("r")], times[_A])
     await store.sweep(_ONE, cutoff)
@@ -187,7 +185,9 @@ async def _st_11(store: StoreWriter) -> None:
     await store.replace_plan_suggestions(_ONE, _A, [_finding("y", "b"), _finding("z", "c")], later)
     detail = await store.get_query(_ONE, _A)
     seen = {} if detail is None else {s.rule_name: s for s in detail.query.suggestions}
-    _require(sorted(seen) == ["n_plus_one", "y", "z"], "ST-11", "a new set replaces the plan rows only")
+    _require(
+        sorted(seen) == ["n_plus_one", "y", "z"], "ST-11", "a new set replaces the plan rows only"
+    )
     _require(
         (seen["y"].first_seen, seen["y"].last_confirmed_at) == (_T0, later),
         "ST-11",
@@ -196,7 +196,11 @@ async def _st_11(store: StoreWriter) -> None:
     _require(seen["z"].first_seen == later, "ST-11", "a new suggestion starts now")
     _require(seen["n_plus_one"].last_confirmed_at == _T0, "ST-11", "traffic rows stay untouched")
     await store.replace_plan_suggestions(_ONE, _A, [], later)
-    _require(await _names(store, _ONE, _A) == ["n_plus_one"], "ST-11", "an empty set clears the plan rows")
+    _require(
+        await _names(store, _ONE, _A) == ["n_plus_one"],
+        "ST-11",
+        "an empty set clears the plan rows",
+    )
 
 
 async def _st_12(store: StoreWriter) -> None:
@@ -219,7 +223,8 @@ async def _st_13(store: StoreWriter) -> None:
     await store.write_batch(_ONE, Batch(fingerprints={_A: _fingerprint()}))
     verified = _finding("index_rule", "a", confidence=0.85)
     refused = Finding(
-        _finding("other_rule", "b").suggestion, Verdict(status="unverified", reason="extension_missing")
+        _finding("other_rule", "b").suggestion,
+        Verdict(status="unverified", reason="extension_missing"),
     )
     await store.replace_plan_suggestions(_ONE, _A, [verified, refused, _finding("words")], _T0)
     detail = await store.get_query(_ONE, _A)
@@ -229,7 +234,9 @@ async def _st_13(store: StoreWriter) -> None:
         "ST-13",
         "the list and the detail serve the same suggestions",
     )
-    for finding, stored in zip((verified, refused, _finding("words")), listed.suggestions, strict=True):
+    for finding, stored in zip(
+        (verified, refused, _finding("words")), listed.suggestions, strict=True
+    ):
         _require(
             (stored.rule_name, stored.source, stored.origin, stored.kind, stored.sql)
             == (
@@ -251,7 +258,9 @@ async def _st_13(store: StoreWriter) -> None:
 async def _st_16(store: StoreWriter) -> None:
     _require(not await store.has_suggestions(_ONE, _A), "ST-16", "false before any suggestion")
     await store.replace_plan_suggestions(_ONE, _A, [_finding("r")], _T0)
-    _require(await store.has_suggestions(_ONE, _A), "ST-16", "true after one, with no fingerprint yet")
+    _require(
+        await store.has_suggestions(_ONE, _A), "ST-16", "true after one, with no fingerprint yet"
+    )
     _require(not await store.has_suggestions(_TWO, _A), "ST-16", "false for another service")
 
 

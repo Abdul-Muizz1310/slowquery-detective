@@ -183,7 +183,7 @@ async def test_09_drops_are_logged_at_warning(
 ) -> None:
     rt = _runtime(engine)
     for i in range(10_001):
-        rt.recorder.observe(f"{i:016x}", "select 1", 1.0, None)
+        rt.recorder.observe(f"{i:016x}", "select 1", 1.0, None, "select")
     with caplog.at_level(logging.WARNING, logger="slowquery_detective.runtime"):
         await rt.flush()
     assert any("dropped" in r.getMessage() for r in caplog.records)
@@ -214,7 +214,7 @@ async def test_21_sweep_at_start_then_only_after_activity_and_at_most_hourly(
         store=store,
         recorder=Recorder(threshold_ms=100.0, clock=lambda: clock[0]),
         buffer=RingBuffer(),
-        worker=ExplainWorker(engine, store, default_rules(), None),
+        worker=ExplainWorker(engine, store, default_rules(), None, service="svc"),
         retention_s=3_600,
         clock=lambda: clock[0],
     )
@@ -263,7 +263,7 @@ def _direct_runtime(engine: AsyncEngine, store: InMemoryStoreWriter, **kw: float
         store=store,
         recorder=Recorder(threshold_ms=100.0),
         buffer=RingBuffer(),
-        worker=ExplainWorker(engine, store, default_rules(), None),
+        worker=ExplainWorker(engine, store, default_rules(), None, service="svc"),
         retention_s=3_600,
         **kw,
     )

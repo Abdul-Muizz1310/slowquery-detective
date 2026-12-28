@@ -30,9 +30,12 @@ from slowquery_detective.core.rules.base import (
     RuleSettings,
     Suggestion,
 )
-from slowquery_detective.core.verdict import Finding, VerifySettings
+from slowquery_detective.core.schemas import SuggestionV1
+from slowquery_detective.core.verdict import VerifySettings
 from slowquery_detective.explain import ExplainJob, ExplainOptions, ExplainWorker
+from slowquery_detective.recorder import Batch
 from slowquery_detective.store import InMemoryStoreWriter
+from slowquery_detective.testing import _fingerprint
 from slowquery_detective.verify import verify_suggestions
 from tests.lab_candidates import LAB_1, LAB_5
 from tests.rule_contexts import candidate
@@ -90,27 +93,23 @@ class Bench:
         options: ExplainOptions | None = None,
         **verify: Any,
     ) -> None:
-        self.findings: list[Finding] = []
+        self.store = InMemoryStoreWriter()
         self.worker = ExplainWorker(
             host,
-            InMemoryStoreWriter(),
+            self.store,
             default_rules() if rules is None else rules,
             explainer,
+            service="svc",
             options=options,
             verify_settings=VerifySettings(**verify),
         )
-        real = self.worker._store_findings
 
-        async def _spy(fingerprint_id: str, findings: Sequence[Finding]) -> None:
-            self.findings.extend(findings)
-            await real(fingerprint_id, findings)
-
-        self.worker._store_findings = _spy  # type: ignore[method-assign]
-
-    async def run(self, sql: str, *parameters: object) -> list[Finding]:
-        self.findings.clear()
+    async def run(self, sql: str, *parameters: object) -> tuple[SuggestionV1, ...]:
+        """Explain one statement; return its suggestions as the store holds them."""
+        fp = fingerprint(sql)
+        await self.store.write_batch("svc", Batch(fingerprints={fp.id: _fingerprint()}))
         job = ExplainJob(
-            fingerprint=fingerprint(sql),
+            fingerprint=fp,
             statement=sql,
             parameters=parameters,
             observed_ms=500.0,
@@ -119,7 +118,9 @@ class Bench:
         assert self.worker.submit(job)
         await self.worker.process_pending()
         assert self.worker.outcomes["ok"] >= 1
-        return list(self.findings)
+        detail = await self.store.get_query("svc", fp.id)
+        assert detail is not None
+        return detail.query.suggestions
 
     async def hypothetical_indexes(self) -> int:
         """How many the worker's one backend still holds."""
@@ -141,8 +142,12 @@ async def root_cost(engine: AsyncEngine, sql: str, *parameters: object) -> float
 async def test_HY_01_HY_13_a_selective_index_is_verified(engine: AsyncEngine) -> None:
     bench = Bench(engine)
     [found] = await bench.run(LAB_1_SQL, EMAIL)
-    verdict = found.verdict
-    assert (found.suggestion.index, verdict.status, verdict.reason) == (LAB_1, "verified", None)
+    verdict = found.verification
+    assert (found.sql, verdict.status, verdict.reason) == (
+        render_create_index(LAB_1),
+        "verified",
+        None,
+    )
     assert verdict.est_cost_before == await root_cost(engine, LAB_1_SQL, EMAIL)
     assert verdict.est_cost_after is not None
     assert verdict.est_cost_after <= 0.5 * verdict.est_cost_before
@@ -161,8 +166,11 @@ async def test_HY_02_without_the_extension_nothing_is_verified(plain_dsn: str) -
     host = create_async_engine(asyncpg_url(plain_dsn))
     bench = Bench(host)
     [found] = await bench.run(LAB_1_SQL, EMAIL)
-    assert (found.verdict.status, found.verdict.reason) == ("unverified", "extension_missing")
-    assert (found.verdict.est_cost_before, found.verdict.est_cost_after) == (None, None)
+    assert (found.verification.status, found.verification.reason) == (
+        "unverified",
+        "extension_missing",
+    )
+    assert (found.verification.est_cost_before, found.verification.est_cost_after) == (None, None)
     assert bench.worker.verifier.hypopg == "missing"
     conn = await asyncpg.connect(plain_dsn)
     try:
@@ -177,31 +185,31 @@ async def test_HY_02_without_the_extension_nothing_is_verified(plain_dsn: str) -
 async def test_HY_03_an_index_the_planner_ignores(engine: AsyncEngine) -> None:
     bench = Bench(engine, [Proposes(candidate("customers", "created_at", schema="lab"))])
     [found] = await bench.run(LAB_1_SQL, EMAIL)
-    assert found.verdict.reason == "planner_did_not_use_index"
-    assert found.verdict.est_cost_before == found.verdict.est_cost_after
+    assert found.verification.reason == "planner_did_not_use_index"
+    assert found.verification.est_cost_before == found.verification.est_cost_after
     await bench.worker.close()
 
 
 async def test_HY_04_a_margin_the_index_does_not_reach(engine: AsyncEngine) -> None:
     bench = Bench(engine, min_cost_reduction=0.999)
     [found] = await bench.run(LAB_1_SQL, EMAIL)
-    before, after = found.verdict.est_cost_before, found.verdict.est_cost_after
+    before, after = found.verification.est_cost_before, found.verification.est_cost_after
     assert before is not None
     assert after is not None
     reached = (before - after) / before
     assert 0.95 < reached < 1
-    assert found.verdict.reason == ("cost_reduction_below_margin" if reached < 0.999 else None)
+    assert found.verification.reason == ("cost_reduction_below_margin" if reached < 0.999 else None)
     await bench.worker.close()
 
 
 async def test_HY_05_a_low_cardinality_column_is_refused(engine: AsyncEngine) -> None:
     bench = Bench(engine)
     [found] = await bench.run(LAB_6_SQL, "cancelled")
-    verdict = found.verdict
+    verdict = found.verification
     assert (verdict.status, verdict.reason) == ("unverified", "low_selectivity")
     assert verdict.est_cost_before is not None
     assert verdict.est_cost_after is not None
-    assert "partial index" in found.suggestion.rationale
+    assert "partial index" in found.rationale
     await bench.worker.close()
 
 
@@ -233,7 +241,7 @@ async def test_HY_08_no_hypothetical_index_outlives_its_job(
 ) -> None:
     bench = Bench(engine)
     [found] = await bench.run(LAB_1_SQL, EMAIL)
-    assert found.verdict.status == "verified"
+    assert found.verification.status == "verified"
     assert await bench.hypothetical_indexes() == 0
     await bench.worker.close()
 
@@ -252,7 +260,7 @@ async def test_HY_08_no_hypothetical_index_outlives_its_job(
         )
         sql = "SELECT id FROM lab.customers WHERE email = public.stall_later('x')"
         [failed] = await stalled.run(sql)
-        assert failed.verdict.reason == "verification_failed"
+        assert failed.verification.reason == "verification_failed"
         assert await stalled.hypothetical_indexes() == 0
         await stalled.worker.close()
     finally:
@@ -297,13 +305,16 @@ async def test_HY_11_one_failing_candidate_does_not_stop_the_next(engine: AsyncE
     good = Proposes(LAB_1, "good", 0.8)
     other = Proposes(candidate("orders", "customer_id", schema="lab"), "other", 0.7)
     bench = Bench(engine, [broken, good, other])
-    found = {f.suggestion.rule_name: f.verdict for f in await bench.run(LAB_1_SQL, EMAIL)}
+    found = {f.rule_name: f.verification for f in await bench.run(LAB_1_SQL, EMAIL)}
     # Per table one finding survives: the verified one on customers, and the one on orders.
     assert found["good"].status == "verified"
     assert found["other"].reason == "no_statistics"  # the statement never reads orders
     alone = Bench(engine, [broken])
     [failed] = await alone.run(LAB_1_SQL, EMAIL)
-    assert (failed.verdict.reason, failed.verdict.est_cost_before) == ("verification_failed", None)
+    assert (failed.verification.reason, failed.verification.est_cost_before) == (
+        "verification_failed",
+        None,
+    )
     await bench.worker.close()
     await alone.worker.close()
 
@@ -334,9 +345,9 @@ async def test_HY_11_a_failed_candidate_leaves_no_index_behind(
 
     monkeypatch.setattr(verify_module, "explain", _explain)
     both = Bench(engine, [Proposes(LAB_1, "first", 0.9), Proposes(ORDERS, "second", 0.8)])
-    found = {f.suggestion.rule_name: f.verdict for f in await both.run(ON_BOTH, EMAIL)}
+    found = {f.rule_name: f.verification for f in await both.run(ON_BOTH, EMAIL)}
     assert found["first"].reason == "verification_failed"
-    assert found["second"] == expected.verdict
+    assert found["second"] == expected.verification
     await both.worker.close()
 
 
@@ -414,10 +425,10 @@ async def test_HY_12_a_models_index_passes_the_same_check(engine: AsyncEngine) -
 
     good = Bench(engine, [], explainer=model(LAB_1))
     [found] = await good.run(LAB_1_SQL, EMAIL)
-    assert (found.suggestion.source, found.verdict.status) == ("llm", "verified")
+    assert (found.source, found.verification.status) == ("llm", "verified")
     bad = Bench(engine, [], explainer=model(candidate("orders", "status", schema="lab")))
     [refused] = await bad.run(LAB_6_SQL, "cancelled")
-    assert refused.verdict.reason == "low_selectivity"
+    assert refused.verification.reason == "low_selectivity"
     await good.worker.close()
     await bad.worker.close()
 
@@ -425,7 +436,7 @@ async def test_HY_12_a_models_index_passes_the_same_check(engine: AsyncEngine) -
 async def test_HY_16_an_expression_index_is_verified(engine: AsyncEngine) -> None:
     bench = Bench(engine)
     [found] = await bench.run(LAB_5_SQL, EMAIL)
-    assert (found.suggestion.index, found.verdict.status) == (LAB_5, "verified")
+    assert (found.sql, found.verification.status) == (render_create_index(LAB_5), "verified")
     await bench.worker.close()
 
 
@@ -471,10 +482,10 @@ async def test_HY_19_verify_suggestions_equals_the_worker(
         confirmed_at=NOW,
     )
     assert_one_transaction(log)
-    assert [(s.rule_name, s.sql) for s in found] == [
-        (f.suggestion.rule_name, f.suggestion.sql) for f in stored
+    assert [(s.rule_name, s.sql) for s in found] == [(f.rule_name, f.sql) for f in stored]
+    assert [s.verification.model_dump() for s in found] == [
+        f.verification.model_dump() for f in stored
     ]
-    assert [s.verification.model_dump() for s in found] == [f.verdict.model_dump() for f in stored]
     for suggestion in found:
         assert suggestion.origin == "plan"
         assert suggestion.first_seen == suggestion.last_confirmed_at == NOW

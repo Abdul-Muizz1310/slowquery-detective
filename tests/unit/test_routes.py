@@ -20,9 +20,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import InMemoryStoreWriter, install
-from slowquery_detective.core.rules.base import Suggestion
+from slowquery_detective.core.verdict import Finding, Verdict
 from slowquery_detective.recorder import Batch
-from tests.rule_contexts import candidate
+from slowquery_detective.testing import _finding
 
 UNREACHABLE = "postgresql+asyncpg://u:p@127.0.0.1:1/db"
 FP = "0123456789abcdef"
@@ -56,7 +56,7 @@ async def _client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
 
 
 def _observe(app: FastAPI, ms: float, rid: str | None, fp: str = FP, sql: str = SQL) -> None:
-    app.state.slowquery_runtime.recorder.observe(fp, sql, ms, rid)
+    app.state.slowquery_runtime.recorder.observe(fp, sql, ms, rid, "select")
 
 
 # ---------------------------------------------------------------------------
@@ -248,21 +248,17 @@ async def test_25_detail_shape(engine: AsyncEngine) -> None:
     async with _client(app) as c:
         _observe(app, 50.0, "R1")
         store = app.state.slowquery_store
-        await store.upsert_plan(FP, {"Plan": {"Node Type": "Seq Scan"}}, 3.0, datetime.now(UTC))
-        await store.insert_suggestions(
-            FP,
-            [
-                Suggestion(
-                    kind="index",
-                    index=candidate("orders", "user_id"),
-                    rationale="seq scan",
-                    confidence=0.9,
-                    source="rules",
-                    rule_name="selective_seq_scan",
-                )
-            ],
+        await store.upsert_plan(
+            "paper-trail", FP, {"Plan": {"Node Type": "Seq Scan"}}, 3.0, datetime.now(UTC)
         )
+        refused = Finding(
+            _finding("refused", "a").suggestion,
+            Verdict(status="unverified", reason="extension_missing"),
+        )
+        findings = [_finding("checked", "b"), refused, _finding("words")]
+        await store.replace_plan_suggestions("paper-trail", FP, findings, datetime.now(UTC))
         body = (await c.get(f"/_slowquery/queries/{FP}")).json()
+        listed = (await c.get("/_slowquery/queries")).json()
     assert set(body) == {
         "fingerprint",
         "canonical_sql",
@@ -274,6 +270,13 @@ async def test_25_detail_shape(engine: AsyncEngine) -> None:
     assert body["canonical_sql"] == SQL
     assert set(body["explain_plan"]) == {"plan_json", "cost", "captured_at"}
     assert set(body["suggestions"][0]) == {"kind", "source", "sql", "rationale", "applied_at"}
+    # 0.2 clients cannot read a verdict, so they never see advice that failed its check.
+    assert [s["rationale"] for s in body["suggestions"]] == [
+        "because of checked",
+        "because of words",
+    ]
+    assert body["suggestions"] == body["fingerprint"]["suggestions"] == listed[0]["suggestions"]
+    assert [s["applied_at"] for s in body["suggestions"]] == [None, None]
     assert body["recent_samples"][0]["request_id"] == "R1"
     assert set(body["recent_samples"][0]) == {"duration_ms", "request_id", "sampled_at"}
 

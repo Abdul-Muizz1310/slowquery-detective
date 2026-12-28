@@ -16,6 +16,7 @@ from typing import Any
 
 import asyncpg
 import pytest
+from slowquery_detective.migrations import LATEST, MIGRATIONS
 from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -24,7 +25,6 @@ from testcontainers.community.postgres import PostgresContainer
 from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.errors import StoreSchemaTooNewError
 from slowquery_detective.explain import ExplainWorker
-from slowquery_detective.migrations import LATEST, MIGRATIONS
 from slowquery_detective.pg_store import PostgresStoreWriter
 from slowquery_detective.recorder import Batch, FingerprintDelta, Recorder, RequestDelta, SlowSample
 from slowquery_detective.runtime import Runtime
@@ -60,7 +60,9 @@ async def database(pg: PostgresContainer) -> AsyncIterator[NewDatabase]:
         name = f"store_{next(_numbers)}"
         await admin.execute(f"CREATE DATABASE {name}")
         made.append(name)
-        return f"{server.rsplit('/', 1)[0]}/{name}".replace("postgresql://", "postgresql+asyncpg://")
+        return f"{server.rsplit('/', 1)[0]}/{name}".replace(
+            "postgresql://", "postgresql+asyncpg://"
+        )
 
     yield new
     for name in made:
@@ -213,7 +215,7 @@ def runtime_of(store: PostgresStoreWriter) -> Runtime:
         store=store,
         recorder=Recorder(threshold_ms=100),
         buffer=RingBuffer(),
-        worker=ExplainWorker(host, store, [], None),
+        worker=ExplainWorker(host, store, [], None, service="one"),
         retention_s=60,
     )
 
@@ -343,7 +345,8 @@ async def test_ST_07_every_0_2_1_statement_against_version_2(database: NewDataba
     async with engine.begin() as conn:
         await conn.execute(text(old._SQL_UPSERT_FINGERPRINT), fingerprint)
         await conn.execute(
-            text(old._SQL_UPSERT_REQUEST), {"service": "one", "request_id": "R1", "fid": A} | traffic
+            text(old._SQL_UPSERT_REQUEST),
+            {"service": "one", "request_id": "R1", "fid": A} | traffic,
         )
         await conn.execute(text(old._SQL_INSERT_SAMPLE), sample)
         cutoff = {"service": "one", "cutoff": datetime(2020, 1, 1, tzinfo=UTC)}
@@ -404,9 +407,7 @@ async def test_ST_14_ST_21_postgres_rejects_a_broken_suggestion(
     }  # fmt: skip
 
     def insert(row: dict[str, str]) -> str:
-        return (
-            f"INSERT INTO slowquery.suggestions ({', '.join(row)}) VALUES ({', '.join(row.values())})"
-        )
+        return f"INSERT INTO slowquery.suggestions ({', '.join(row)}) VALUES ({', '.join(row.values())})"
 
     await run(url, insert(good), "DELETE FROM slowquery.suggestions")
     with pytest.raises(asyncpg.CheckViolationError):

@@ -145,22 +145,32 @@ class SpyStore(InMemoryStoreWriter):
         super().__init__()
         self.plans: list[tuple[str, dict[str, Any], float | None]] = []
         self.suggestion_calls: list[tuple[str, list[Suggestion]]] = []
+        self.services: set[str] = set()
         self.fail_plan = fail_plan
         self.fail_suggestions = fail_suggestions
 
     async def upsert_plan(
-        self, fingerprint_id: str, plan_json: Any, cost: float | None, captured_at: datetime
+        self,
+        service: str,
+        fingerprint_id: str,
+        plan_json: Any,
+        est_total_cost: float | None,
+        captured_at: datetime,
     ) -> None:
         if self.fail_plan:
             raise RuntimeError("store down")
-        self.plans.append((fingerprint_id, plan_json, cost))
-        await super().upsert_plan(fingerprint_id, plan_json, cost, captured_at)
+        self.services.add(service)
+        self.plans.append((fingerprint_id, plan_json, est_total_cost))
+        await super().upsert_plan(service, fingerprint_id, plan_json, est_total_cost, captured_at)
 
-    async def insert_suggestions(self, fingerprint_id: str, suggestions: Any) -> None:
+    async def replace_plan_suggestions(
+        self, service: str, fingerprint_id: str, findings: Any, confirmed_at: datetime
+    ) -> None:
         if self.fail_suggestions:
             raise RuntimeError("store down")
-        self.suggestion_calls.append((fingerprint_id, list(suggestions)))
-        await super().insert_suggestions(fingerprint_id, suggestions)
+        self.services.add(service)
+        self.suggestion_calls.append((fingerprint_id, [f.suggestion for f in findings]))
+        await super().replace_plan_suggestions(service, fingerprint_id, findings, confirmed_at)
 
 
 def suggestion() -> Suggestion:
@@ -241,6 +251,7 @@ def worker(
         store or SpyStore(),
         [rules or RulesSpy()],
         explainer,
+        service="svc",
         options=ExplainOptions(**options),
         engine_factory=lambda _host, _url: cast(AsyncEngine, fake),
         now=now,
@@ -261,6 +272,7 @@ async def test_01_job_is_explained_with_its_real_parameters_and_persisted() -> N
     assert [fp for fp, _plan, _cost in store.plans] == [FID]
     assert store.plans[0][2] == 1234.5
     assert store.suggestion_calls == [(FID, [suggestion()])]
+    assert store.services == {"svc"}
 
 
 @pytest.mark.parametrize(
@@ -338,7 +350,7 @@ async def test_06_no_explainer_and_no_rules_still_stores_the_plan() -> None:
     w.submit(job())
     await w.process_pending()
     assert len(store.plans) == 1
-    assert store.suggestion_calls == []
+    assert store.suggestion_calls == [(FID, [])]  # advice of an earlier plan goes away
 
 
 @pytest.mark.parametrize(
@@ -531,7 +543,7 @@ async def test_19_explainer_crash_keeps_the_plan() -> None:
     w.submit(job())
     await w.process_pending()
     assert len(store.plans) == 1
-    assert store.suggestion_calls == []
+    assert store.suggestion_calls == [(FID, [])]
 
 
 # ---------------------------------------------------------------------------
@@ -844,7 +856,9 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
 
 
 def real_worker(host: AsyncEngine = HOST, **options: Any) -> ExplainWorker:
-    return ExplainWorker(host, SpyStore(), [RulesSpy([])], None, options=ExplainOptions(**options))
+    return ExplainWorker(
+        host, SpyStore(), [RulesSpy([])], None, service="svc", options=ExplainOptions(**options)
+    )
 
 
 async def test_EX_08_without_a_url_explain_connects_as_the_host_does(
@@ -966,7 +980,7 @@ async def test_PV_16_a_password_reaches_no_record_and_no_repr(
 ) -> None:
     dead = "postgresql://u:pw-secret@127.0.0.1:1/db"
     options = ExplainOptions(url=dead)
-    w = ExplainWorker(HOST, SpyStore(), [RulesSpy([])], None, options=options)
+    w = ExplainWorker(HOST, SpyStore(), [RulesSpy([])], None, service="svc", options=options)
     app = FastAPI()
     host = create_async_engine(dead.replace("postgresql:", "postgresql+asyncpg:"))
     install(app, host, service="dead", store_url=dead)
@@ -974,7 +988,7 @@ async def test_PV_16_a_password_reaches_no_record_and_no_repr(
         w.submit(job())
         await w.process_pending()
         async with app.router.lifespan_context(app):
-            app.state.slowquery_runtime.recorder.observe(FID, "select ?", 1.0, None)
+            app.state.slowquery_runtime.recorder.observe(FID, "select ?", 1.0, None, "select")
             await app.state.slowquery_runtime.flush()
         await w.stop()
     assert counted(w) == {"connect_failed": 1}
