@@ -72,6 +72,20 @@ of the package, both tiers together 95%, and each module 85%, with branches.
 - Use [Conventional Commits](https://www.conventionalcommits.org/): `fix(store): ...`, at most 72 characters.
 - Add an entry to [`CHANGELOG.md`](CHANGELOG.md) when a user can notice the change.
 
+## Release
+
+For maintainers. A tag publishes, and nothing else does.
+
+1. Merge a pull request that sets `version` in `pyproject.toml` and the date of the entry in `CHANGELOG.md`.
+2. Start the `showcase-rehearsal` workflow on `main` with the tag you are about to push, such as `v0.3.0rc1`. It builds the
+   wheel, runs the lab cases with it on Postgres, and keeps the evidence bundle as an artifact. It publishes nothing.
+3. Push the tag. `release.yml` checks that it names the version, that its commit is on `main` and that `ci` is green there.
+   Then it builds once and waits for the approval of the `pypi` environment.
+4. After the approval it uploads to PyPI with attestations, and attaches the same files, the bundle, the docs snapshot and
+   `SHA256SUMS` to the GitHub release.
+
+A version is spent once a file of it is on PyPI. A fix after that is a new version.
+
 ## Report a security problem
 
 Do not open an issue. Follow [`SECURITY.md`](SECURITY.md).

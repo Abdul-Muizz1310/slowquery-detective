@@ -84,3 +84,7 @@ The lab database of the integration tests is in `tests/lab/schema.sql`. Property
 
 `uv run python scripts/build_docs.py` writes the API page, the settings page, both JSON Schemas and the changelog page.
 CI fails when one of them is not current. `scripts/browser_set.py` writes the list of packages a browser needs.
+
+A release also publishes evidence: `scripts/showcase.py` installs the built wheel apart from the checkout, lets
+`scripts/lab_run.py` run the cases of `scripts/lab_cases.py` on Postgres with it, and writes one JSON file with the plans,
+suggestions, verdicts and timings. `scripts/bundle_json.py` refuses a file that breaks its contract or holds a secret.
