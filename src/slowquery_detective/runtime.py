@@ -72,8 +72,6 @@ class Runtime:
         self._sweep_interval_s = sweep_interval_s
         self._on_start = on_start
         self._on_stop = on_stop
-        # Slow statements that made no job: a write, a locking read, or one with no syntax tree.
-        self.refused_not_explainable = 0
         self._pending: Batch = EMPTY_BATCH
         self._flush_lock = asyncio.Lock()
         self._ready = False
@@ -91,21 +89,19 @@ class Runtime:
         try:
             fp = obs.fingerprint
             self.recorder.observe(fp.id, fp.canonical_sql, obs.duration_ms, obs.request_id)
-            if obs.duration_ms < self.recorder.threshold_ms:
+            if obs.duration_ms < self.recorder.threshold_ms or not self.worker.enabled:
                 return
             if not is_explainable(fp):
-                self.refused_not_explainable += 1
+                self.worker.refuse()
                 return
             if obs.executemany or not self.worker.accepts(fp.id):
                 return
             self.worker.submit(
                 ExplainJob(
-                    fingerprint_id=fp.id,
-                    canonical_sql=fp.canonical_sql,
+                    fingerprint=fp,
                     statement=obs.statement,
                     parameters=obs.parameters,
                     observed_ms=obs.duration_ms,
-                    recent_call_count=self.buffer.count(fp.id),
                     enqueued_at=time.monotonic(),
                 )
             )

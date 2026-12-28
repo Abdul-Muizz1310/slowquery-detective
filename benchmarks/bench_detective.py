@@ -153,7 +153,7 @@ def _listener_runtime() -> tuple[Runtime, Callable[[], None]]:
         store=store,
         recorder=Recorder(threshold_ms=1e9),
         buffer=buffer,
-        worker=ExplainWorker(engine=engine, store=store, rules=run_rules, explainer=None),
+        worker=ExplainWorker(engine, store, run_rules, None),
         retention_s=3_600,
     )
     attach(engine, buffer, on_record=runtime.observe)

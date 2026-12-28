@@ -326,7 +326,7 @@ def library_log() -> Any:
 async def test_PV_12_a_secret_parameter_reaches_no_store_log_or_model(
     host: AsyncEngine, library_log: Capture
 ) -> None:
-    config = LlmConfig(enabled=True, openrouter_api_key=SecretStr("key"))
+    config = LlmConfig(enabled=True, api_key=SecretStr("key"))
     store = PlanStore()
 
     async def explainer(canonical: str, plan: Any, *, fingerprint_id: str) -> Any:

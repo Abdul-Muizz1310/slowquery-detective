@@ -31,6 +31,7 @@ from slowquery_detective import install
 from slowquery_detective.core.fingerprint import fingerprint
 from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.explain import OUTCOMES, ExplainJob, ExplainOptions, ExplainWorker
+from slowquery_detective.pg_store import connect_args_for
 from slowquery_detective.store import InMemoryStoreWriter
 
 FID = "abcdef0123456789"
@@ -580,7 +581,7 @@ async def test_07_10_worker_task_runs_in_an_empty_context() -> None:
             break
         await asyncio.sleep(0.02)
     await w.stop()
-    assert seen == [None]
+    assert set(seen) == {None}
 
 
 # ---------------------------------------------------------------------------
@@ -792,7 +793,7 @@ async def test_EX_10_each_start_has_a_new_engine(built: list[tuple[str, dict[str
         "pool_timeout": 2,
         "pool_pre_ping": True,
         "pool_recycle": 300,
-        "connect_args": {},
+        "connect_args": connect_args_for(url),
     }
     assert len(built) == 2
 

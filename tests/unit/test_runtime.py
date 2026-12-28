@@ -214,7 +214,7 @@ async def test_21_sweep_at_start_then_only_after_activity_and_at_most_hourly(
         store=store,
         recorder=Recorder(threshold_ms=100.0, clock=lambda: clock[0]),
         buffer=RingBuffer(),
-        worker=ExplainWorker(engine=engine, store=store, rules=run_rules, explainer=None),
+        worker=ExplainWorker(engine, store, run_rules, None),
         retention_s=3_600,
         clock=lambda: clock[0],
     )
@@ -263,7 +263,7 @@ def _direct_runtime(engine: AsyncEngine, store: InMemoryStoreWriter, **kw: float
         store=store,
         recorder=Recorder(threshold_ms=100.0),
         buffer=RingBuffer(),
-        worker=ExplainWorker(engine=engine, store=store, rules=run_rules, explainer=None),
+        worker=ExplainWorker(engine, store, run_rules, None),
         retention_s=3_600,
         **kw,
     )

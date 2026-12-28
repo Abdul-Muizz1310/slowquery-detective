@@ -33,7 +33,7 @@ _LOG = logging.getLogger("slowquery_detective.llm_explainer")
 
 SYSTEM_PROMPT: str = (
     "You are a Postgres performance expert. A query is slow. "
-    "Given its canonical SQL and EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
+    "Given its canonical SQL and EXPLAIN (FORMAT JSON, VERBOSE) "
     "plan, return a single JSON object and nothing else."
 )
 

@@ -6,9 +6,9 @@ from collections.abc import AsyncIterator
 
 import asyncpg
 import pytest
-from slowquery_detective.catalog_lookup import CatalogLookup
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
+from slowquery_detective.catalog_lookup import CatalogLookup
 from slowquery_detective.core.catalog import CatalogFacts
 from slowquery_detective.core.fingerprint import fingerprint
 from slowquery_detective.core.plan import PlanNode
@@ -69,9 +69,20 @@ async def test_EX_17_a_lab_table_matches_the_catalogs(
     ]
 
 
-async def test_EX_17_a_never_analyzed_table_and_its_indexes(
+async def test_EX_17_a_never_analyzed_table_has_no_statistics(
     conn: AsyncConnection, lab: asyncpg.Connection
 ) -> None:
+    await lab.execute("CREATE TABLE public.fresh (id int); INSERT INTO public.fresh VALUES (1)")
+    try:
+        found = (await facts(conn, scan("public", "fresh"))).relation("public", "fresh")
+        assert found is not None
+        assert found.reltuples <= 0
+        assert [c.n_distinct for c in found.columns] == [None]
+    finally:
+        await lab.execute("DROP TABLE public.fresh")
+
+
+async def test_EX_17_types_and_index_flags(conn: AsyncConnection, lab: asyncpg.Connection) -> None:
     await lab.execute(
         'CREATE TABLE public."Raw Data" (id int, email varchar(20), price numeric(10, 2), gone int);'
         'ALTER TABLE public."Raw Data" DROP COLUMN gone;'
@@ -85,7 +96,6 @@ async def test_EX_17_a_never_analyzed_table_and_its_indexes(
             await lab.execute('CREATE UNIQUE INDEX CONCURRENTLY broken ON public."Raw Data" (id)')
         found = (await facts(conn, scan("public", "Raw Data"))).relation("public", "Raw Data")
         assert found is not None
-        assert found.reltuples <= 0
         assert [(c.name, c.type, c.n_distinct) for c in found.columns] == [
             ("id", "integer", None),
             ("email", "character varying", None),  # no type modifier

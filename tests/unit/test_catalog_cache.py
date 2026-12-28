@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import cast
 
 import pytest
-from slowquery_detective.catalog_lookup import CatalogLookup
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from slowquery_detective.catalog_lookup import CatalogLookup
 from slowquery_detective.core.catalog import RelationFacts
 from slowquery_detective.core.plan import PlanNode
 

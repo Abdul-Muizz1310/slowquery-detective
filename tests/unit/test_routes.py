@@ -417,9 +417,11 @@ def test_27_lifespans_on_different_event_loops_both_work(engine: AsyncEngine) ->
     """Host test suites enter ``TestClient(app)`` repeatedly; each block runs the
     lifespan on a new event loop. The worker and the flush must work in each."""
     import time
+    from dataclasses import replace
 
     from starlette.testclient import TestClient
 
+    from slowquery_detective.core.fingerprint import fingerprint
     from slowquery_detective.explain import ExplainJob
 
     app = _app(engine)
@@ -427,7 +429,8 @@ def test_27_lifespans_on_different_event_loops_both_work(engine: AsyncEngine) ->
     for i in range(3):
         with TestClient(app) as client:
             assert client.get("/_slowquery/queries").status_code == 200
-            job = ExplainJob(f"{i:016x}", "select 1", "SELECT 1", (), 500.0, 1, 0.0)
+            fp = replace(fingerprint("SELECT 1"), id=f"{i:016x}")
+            job = ExplainJob(fp, "SELECT 1", (), 500.0, 0.0)
             assert runtime.worker.submit(job) is True
             deadline = time.monotonic() + 5.0
             while runtime.worker.processed_jobs < i + 1 and time.monotonic() < deadline:

@@ -288,7 +288,7 @@ def install(
 
     buffer = RingBuffer()
     explainer, llm_client = _llm(enable_llm, llm_config)
-    worker = ExplainWorker(engine=engine, store=chosen, rules=run_rules, explainer=explainer)
+    worker = ExplainWorker(engine, chosen, run_rules, explainer)
 
     def _on_start() -> None:
         # A lifespan that ran before detached the hooks and closed the client.
