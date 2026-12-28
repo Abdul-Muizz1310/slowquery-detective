@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Final
 
@@ -50,14 +51,12 @@ def _unquoted(text: str) -> str:
     return re.sub(r'\\(["\\])', r"\1", text)
 
 
-def read_page(root: Path, path: Path) -> Page:
+def split_page(name: str, text: str) -> Page:
     """Split a page into its six frontmatter lines and its body.
 
     Raises:
         ValueError: the page does not start with exactly those six lines.
     """
-    text = path.read_text(encoding="utf-8")
-    name = path.relative_to(root).as_posix()
     match = _FRONTMATTER_RE.match(text)
     if match is None:
         raise ValueError(f"{name}: the frontmatter is not the six expected lines")
@@ -67,13 +66,19 @@ def read_page(root: Path, path: Path) -> Page:
     )
 
 
+def read_page(root: Path, path: Path) -> Page:
+    return split_page(path.relative_to(root).as_posix(), path.read_text(encoding="utf-8"))
+
+
 def pages(root: Path) -> list[Page]:
     return [read_page(root, path) for path in sorted(root.rglob("*.md"))]
 
 
 def parse(body: str) -> list[Token]:
-    # HTML is on so that it can be found: the site allows none.
-    return MarkdownIt("gfm-like2", {"html": True}).use(footnote_plugin, inline=False).parse(body)
+    # HTML and every kind of link are on so that they can be found: the site allows few of them.
+    reader = MarkdownIt("gfm-like2", {"html": True}).use(footnote_plugin, inline=False)
+    reader.validateLink = lambda url: True  # type: ignore[method-assign]
+    return reader.parse(body)
 
 
 def fences(body: str) -> Iterator[Fence]:
@@ -97,7 +102,56 @@ def prose(body: str) -> Iterator[str]:
 
 def links(body: str) -> Iterator[str]:
     """Every link target, autolinks and reference-style links included."""
-    for token in parse(body):
+    yield from links_of(parse(body))
+
+
+def links_of(tokens: list[Token]) -> Iterator[str]:
+    for token in tokens:
         for child in token.children or ():
             if child.type == "link_open":
                 yield str(child.attrs["href"])
+
+
+# ---------------------------------------------------------------------------
+# Headings
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Heading:
+    level: int
+    text: str
+    plain: bool  # False when it holds a link, a footnote, an image or HTML
+
+
+def headings(tokens: list[Token]) -> Iterator[Heading]:
+    for token, inline in pairwise(tokens):
+        if token.type != "heading_open":
+            continue
+        children = inline.children or []
+        yield Heading(
+            level=int(token.tag[1:]),
+            text="".join(c.content for c in children if c.type in ("text", "code_inline")),
+            plain=not any(
+                c.type in ("link_open", "footnote_ref", "image", "html_inline") for c in children
+            ),
+        )
+
+
+def slug_base(text: str) -> str:
+    """The anchor of a heading before repeats are counted, as github-slugger makes it."""
+    return re.sub(r"[^a-z0-9 _-]", "", text.lower()).replace(" ", "-")
+
+
+def slugs(body: str) -> list[str]:
+    """The anchor of each heading of a page, in order."""
+    seen: dict[str, int] = {}
+    found = []
+    for heading in headings(parse(body)):
+        base = slug = slug_base(heading.text)
+        while slug in seen:
+            seen[base] += 1
+            slug = f"{base}-{seen[base]}"
+        seen[slug] = 0
+        found.append(slug)
+    return found

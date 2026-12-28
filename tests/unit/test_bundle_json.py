@@ -168,6 +168,7 @@ def test_the_module_says_what_it_offers() -> None:
     assert set(bundle_json.__all__) == {
         "BundleError",
         "load_strict",
+        "validate_docs_snapshot",
         "validate_pins",
         "write_rule5",
     }
