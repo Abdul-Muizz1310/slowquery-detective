@@ -99,9 +99,9 @@ async def test_LLM_15_a_low_selectivity_index_of_a_model_stays_unverified(
     engine: AsyncEngine, lab_dsn: str, provider: respx.Route
 ) -> None:
     provider.mock(return_value=answers("CREATE INDEX ix ON lab.orders (status)"))
-    [found], body = await ask(
-        engine, lab_dsn, "SELECT id FROM lab.orders WHERE status = :v ORDER BY id LIMIT 5", "paid"
-    )
+    # Without the pauses it takes less than the threshold on a fast machine, and has no plan then.
+    sql = "SELECT id, pg_sleep(0.002) FROM lab.orders WHERE status = :v ORDER BY id LIMIT 5"
+    [found], body = await ask(engine, lab_dsn, sql, "paid")
     assert (found.verification.status, found.verification.reason) == (
         "unverified",
         "low_selectivity",
