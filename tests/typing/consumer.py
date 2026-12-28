@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import assert_type
 
 import slowquery_detective
-from slowquery_detective import current_request_id, request_scope
+from slowquery_detective import current_request_id, request_scope, trust_current_request
 
 
 def library_version() -> str:
@@ -19,6 +19,11 @@ def library_version() -> str:
 def charged_request() -> str | None:
     assert_type(current_request_id(), str | None)
     return current_request_id()
+
+
+def trust_caller() -> bool:
+    assert_type(trust_current_request(), bool)
+    return trust_current_request()
 
 
 def run_job(request_id: str) -> str | None:

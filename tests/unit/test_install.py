@@ -242,5 +242,6 @@ def test_public_surface() -> None:
         "current_request_id",
         "install",
         "request_scope",
+        "trust_current_request",
     }
     assert not hasattr(sd, "dashboard_router")
