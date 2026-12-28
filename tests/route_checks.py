@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeVar
+from typing import Any
 
 import httpx
 from fastapi import FastAPI, Request
@@ -35,7 +35,6 @@ T0 = datetime(2026, 1, 2, 3, 4, 5, 123456, tzinfo=UTC)
 SECOND = timedelta(seconds=1)
 IDS = [f"{k:016x}" for k in range(7)]
 MOUNT = "/_slowquery"
-M = TypeVar("M", bound=BaseModel)
 
 
 async def allow(_: Request) -> bool:
@@ -64,7 +63,7 @@ async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
             yield made
 
 
-async def v1(c: httpx.AsyncClient, model: type[M], path: str, **params: Any) -> M:
+async def v1[M: BaseModel](c: httpx.AsyncClient, model: type[M], path: str, **params: Any) -> M:
     response = await c.get(f"{MOUNT}/v1{path}", params=params)
     assert response.status_code == 200, response.text
     return model.model_validate_json(response.content)
@@ -231,7 +230,8 @@ async def check_the_detail(c: httpx.AsyncClient) -> None:
     assert (words.sql, words.verification.status) == (None, "not_applicable")
     for unknown in ("f" * 16, IDS[0].upper() + "A", "ABCDEF0123456789", "..%2Fx", "x"):
         answer = await c.get(f"{MOUNT}/v1/queries/{unknown}")
-        assert (answer.status_code, answer.json()) == (404, {"detail": "not found"}), unknown
+        assert answer.status_code == 404, unknown  # with a slash it is no path of ours at all
+        assert answer.json()["detail"].lower() == "not found"
 
 
 async def check_the_request(c: httpx.AsyncClient) -> None:
