@@ -16,7 +16,6 @@ from typing import Any
 
 import asyncpg
 import pytest
-from slowquery_detective.migrations import LATEST, MIGRATIONS
 from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -25,6 +24,7 @@ from testcontainers.community.postgres import PostgresContainer
 from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.errors import StoreSchemaTooNewError
 from slowquery_detective.explain import ExplainWorker
+from slowquery_detective.migrations import LATEST, MIGRATIONS
 from slowquery_detective.pg_store import PostgresStoreWriter
 from slowquery_detective.recorder import Batch, FingerprintDelta, Recorder, RequestDelta, SlowSample
 from slowquery_detective.runtime import Runtime
@@ -206,6 +206,33 @@ async def test_ST_04_stores_that_start_together_all_succeed(
     assert await versions(url) == [1, 2]
     assert {await s.schema_version() for s in stores} == {2}
     await asyncio.gather(*(s.close() for s in stores))
+
+
+async def test_ST_04_a_store_that_waited_sees_what_the_other_one_built(
+    database: NewDatabase,
+) -> None:
+    """It looked before it waited, and Postgres may answer the second look from a cache."""
+    url = await database()
+    store = PostgresStoreWriter(url)
+    other = await asyncpg.connect(url.replace("+asyncpg", ""))
+    try:
+        async with asyncio.timeout(20), other.transaction():
+            await other.execute("SELECT pg_advisory_xact_lock($1)", 0x736C6F77)
+            start = asyncio.create_task(store.start())
+            while not await other.fetchval(
+                "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database"
+                " WHERE d.datname = current_database() AND l.locktype = 'advisory' AND NOT granted"
+            ):
+                assert not start.done()
+                await asyncio.sleep(0.01)
+            for statements in MIGRATIONS:
+                for statement in statements:
+                    await other.execute(statement)
+        await start
+        assert await versions(url) == [1, 2]
+    finally:
+        await other.close()
+        await store.close()
 
 
 def runtime_of(store: PostgresStoreWriter) -> Runtime:

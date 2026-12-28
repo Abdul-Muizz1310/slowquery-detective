@@ -338,8 +338,8 @@ async def test_44_failed_flush_keeps_the_batch_for_the_next_one(engine: AsyncEng
         _observe(app, 6.0, "R1")
         store.fail = False
         await runtime.flush()
-        rows = await store.list_request_queries("paper-trail", "R1", since=None, limit=50)
-    assert [(r.call_count, r.total_ms) for r in rows] == [(2, 11.0)]
+        rows = (await store.request_view("paper-trail", "R1", limit=50)).statements
+    assert [(r.calls, r.total_ms) for r in rows] == [(2, 11.0)]
 
 
 # ---------------------------------------------------------------------------
@@ -391,8 +391,7 @@ async def test_53_shutdown_flushes_pending_and_leaves_no_tasks(engine: AsyncEngi
     assert "ExplainWorker" not in after
     # The final flush wrote the pending observation before the store closed.
     assert [
-        r.call_count
-        for r in await store.list_request_queries("paper-trail", "R1", since=None, limit=5)
+        r.calls for r in (await store.request_view("paper-trail", "R1", limit=5)).statements
     ] == [1]
     assert not engine.sync_engine._slowquery_attached
 

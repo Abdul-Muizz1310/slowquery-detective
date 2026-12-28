@@ -21,6 +21,7 @@ from slowquery_detective.explain import ExplainJob, ExplainWorker
 from slowquery_detective.hooks import Observation
 from slowquery_detective.recorder import Batch, Recorder
 from slowquery_detective.runtime import Runtime
+from slowquery_detective.store import ListQuery
 
 UNREACHABLE = "postgresql+asyncpg://u:p@127.0.0.1:1/db"
 SQL = "SELECT * FROM t WHERE id = $1"
@@ -172,7 +173,7 @@ async def test_06_flush_attaches_rolling_percentiles(engine: AsyncEngine) -> Non
         rt.buffer.record(FP, ms)
         rt.observe(_obs(ms))
     await rt.flush()
-    (row,) = await store.list_queries("magpie", since=None, limit=5)
+    (row,) = (await store.list_queries("magpie", ListQuery())).items
     assert row.call_count == 3
     assert row.p50_ms == 20.0
     assert row.max_ms == 30.0
@@ -276,13 +277,13 @@ async def test_27_flush_loop_writes_without_a_read(engine: AsyncEngine) -> None:
     try:
         rt.observe(_obs(1.0, rid="R"))
         for _ in range(100):
-            if await store.list_request_queries("magpie", "R", since=None, limit=5):
+            if (await store.request_view("magpie", "R", limit=5)).statements:
                 break
             await asyncio.sleep(0.01)
-        rows = await store.list_request_queries("magpie", "R", since=None, limit=5)
+        rows = (await store.request_view("magpie", "R", limit=5)).statements
     finally:
         await rt.stop()
-    assert [r.call_count for r in rows] == [1]
+    assert [r.calls for r in rows] == [1]
 
 
 async def test_27_flush_loop_survives_an_error(
@@ -350,8 +351,8 @@ async def test_44_a_cancelled_flush_keeps_its_batch(engine: AsyncEngine) -> None
         await task
     store.slow = False
     await rt.flush()
-    rows = await store.list_request_queries("magpie", "R", since=None, limit=5)
-    assert [r.call_count for r in rows] == [1]
+    rows = (await store.request_view("magpie", "R", limit=5)).statements
+    assert [r.calls for r in rows] == [1]
 
 
 async def test_44_stop_during_a_slow_write_keeps_the_data_for_the_final_flush(
@@ -378,5 +379,5 @@ async def test_44_stop_during_a_slow_write_keeps_the_data_for_the_final_flush(
             break
         await asyncio.sleep(0.01)
     await rt.stop()  # cancels the loop mid-write; the final flush must still write R
-    rows = await store.list_request_queries("magpie", "R", since=None, limit=5)
-    assert [r.call_count for r in rows] == [1]
+    rows = (await store.request_view("magpie", "R", limit=5)).statements
+    assert [r.calls for r in rows] == [1]
