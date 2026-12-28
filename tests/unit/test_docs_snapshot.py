@@ -14,7 +14,7 @@ from typing import Any
 
 import docs_snapshot
 import pytest
-from bundle_json import BundleError, load_strict, validate_docs_snapshot, write_rule5
+from bundle_json import BundleError, load_strict, scan, validate_docs_snapshot, write_rule5
 from docs_markdown import slugs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +26,14 @@ INPUTS = {
     "commit": "0123456789abcdef0123456789abcdef01234567",
     "built_at": "2026-12-28T12:00:00Z",
 }
+
+
+@pytest.mark.parametrize(
+    "path", sorted((ROOT / "docs" / "site").rglob("*.md")), ids=lambda path: path.stem
+)
+def test_P_14_every_page_passes_the_release_scan(path: Path) -> None:
+    """The release job scans the snapshot: a page that fails there must fail here first."""
+    scan(json.dumps({"text": path.read_text(encoding="utf-8")}), {"SHOWCASE_CANARY": "canary-3f9a"})
 
 
 # ---------------------------------------------------------------------------
