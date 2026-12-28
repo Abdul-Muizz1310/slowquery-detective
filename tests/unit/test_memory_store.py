@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -32,6 +33,19 @@ async def test_ST_15_the_contract_names_the_case_a_store_breaks() -> None:
         return Forgetful()
 
     with pytest.raises(AssertionError, match=r"^ST-1[12]: "):
+        await check_store_contract(factory)
+
+
+async def test_API_25_a_store_that_loses_a_request_row_breaks_the_contract() -> None:
+    class Lossy(InMemoryStoreWriter):
+        async def write_batch(self, service: str, batch: Batch) -> None:
+            kept = dict(list(batch.requests.items())[1:])
+            await super().write_batch(service, replace(batch, requests=kept))
+
+    async def factory() -> StoreWriter:
+        return Lossy()
+
+    with pytest.raises(AssertionError, match=r"^ST-\d\d: "):
         await check_store_contract(factory)
 
 
