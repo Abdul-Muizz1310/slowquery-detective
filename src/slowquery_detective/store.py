@@ -26,15 +26,15 @@ from typing import Final
 
 from pydantic import JsonValue
 
-from slowquery_detective.recorder import Batch, FingerprintDelta, RequestDelta
-from slowquery_detective.rules.base import Suggestion
-from slowquery_detective.schemas import (
+from slowquery_detective.core.rules.base import Suggestion
+from slowquery_detective.core.schemas import (
     ExplainPlanOut,
     QueryDetail,
     QueryRow,
     SampleOut,
     SuggestionOut,
 )
+from slowquery_detective.recorder import Batch, FingerprintDelta, RequestDelta
 
 RECENT_SAMPLES: Final = 20
 

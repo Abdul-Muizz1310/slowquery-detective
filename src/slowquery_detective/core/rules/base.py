@@ -215,12 +215,12 @@ def _registered_rules() -> tuple[Rule, ...]:
     Import is lazy so individual rule modules can import ``base`` without
     causing a circular import.
     """
-    from slowquery_detective.rules.function_in_where import FunctionInWhere
-    from slowquery_detective.rules.missing_fk_index import MissingFkIndex
-    from slowquery_detective.rules.n_plus_one import NPlusOneSuspicion
-    from slowquery_detective.rules.select_star import SelectStarWideTable
-    from slowquery_detective.rules.seq_scan import SeqScanLargeTable
-    from slowquery_detective.rules.sort_without_index import SortWithoutIndex
+    from slowquery_detective.core.rules.function_in_where import FunctionInWhere
+    from slowquery_detective.core.rules.missing_fk_index import MissingFkIndex
+    from slowquery_detective.core.rules.n_plus_one import NPlusOneSuspicion
+    from slowquery_detective.core.rules.select_star import SelectStarWideTable
+    from slowquery_detective.core.rules.seq_scan import SeqScanLargeTable
+    from slowquery_detective.core.rules.sort_without_index import SortWithoutIndex
 
     return (
         SeqScanLargeTable(),

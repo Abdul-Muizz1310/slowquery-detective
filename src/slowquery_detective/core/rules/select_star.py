@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from slowquery_detective.rules.base import Suggestion, walk_nodes
+from slowquery_detective.core.rules.base import Suggestion, walk_nodes
 
 _SELECT_STAR_RE = re.compile(r"\bselect\s+\*", re.IGNORECASE)
 WIDE_TABLE_COL_THRESHOLD = 20

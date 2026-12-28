@@ -138,7 +138,7 @@ def test_03_second_install_warns_and_changes_nothing(
     install(app, engine, service="paper-trail")
     routes_before = len(app.routes)
     listeners = engine.sync_engine._slowquery_listeners
-    with caplog.at_level(logging.WARNING, logger="slowquery.middleware"):
+    with caplog.at_level(logging.WARNING, logger="slowquery_detective.fastapi"):
         install(app, engine, service="paper-trail", mount_path="/other")
     assert any("already_installed" in r.message for r in caplog.records)
     assert len(app.routes) == routes_before
@@ -230,10 +230,13 @@ def test_public_surface() -> None:
     assert set(sd.__all__) == {
         "InMemoryStoreWriter",
         "LlmConfig",
+        "MissingExtraError",
         "PostgresStoreWriter",
         "QueryDetail",
         "QueryRow",
+        "Rule",
         "StoreWriter",
+        "Suggestion",
         "SuggestionOut",
         "__version__",
         "current_request_id",

@@ -50,7 +50,7 @@ from typing import Any
 import pytest
 
 from slowquery_detective.buffer import Percentiles
-from slowquery_detective.fingerprint import _fingerprint_cached, fingerprint
+from slowquery_detective.core.fingerprint import _fingerprint_cached, fingerprint
 
 _BENCH_PATH = Path(__file__).resolve().parents[2] / "benchmarks" / "bench_detective.py"
 

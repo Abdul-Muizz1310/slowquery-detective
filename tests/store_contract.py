@@ -10,8 +10,8 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.recorder import Batch, Recorder
-from slowquery_detective.rules.base import Suggestion
 from slowquery_detective.store import StoreWriter
 
 SERVICE = "paper-trail"

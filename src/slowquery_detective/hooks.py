@@ -23,11 +23,11 @@ from typing import Any, NamedTuple
 
 from sqlalchemy import event
 
-import slowquery_detective.fingerprint as _fp_mod
 from slowquery_detective.buffer import RingBuffer
+from slowquery_detective.core.fingerprint import fingerprint as _fingerprint
 from slowquery_detective.tagging import current_request_id
 
-_LOG = logging.getLogger("slowquery.hooks")
+_LOG = logging.getLogger("slowquery_detective.hooks")
 
 # ``ExecutionContext`` attribute holding the statement's start time.
 _START_ATTR = "_slowquery_start"
@@ -124,7 +124,7 @@ def attach(
             return  # the worker's own EXPLAIN, never a user query
         duration_ms = (time.perf_counter() - start) * 1000.0
         try:
-            fp_id, canonical_sql = _fp_mod.fingerprint(statement)
+            fp_id, canonical_sql = _fingerprint(statement)
         except Exception:
             _LOG.debug("slowquery.hooks.fingerprint_skipped", exc_info=True)
             return

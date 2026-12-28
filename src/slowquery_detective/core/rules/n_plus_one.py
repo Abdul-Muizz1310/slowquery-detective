@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from slowquery_detective.rules.base import Suggestion
+from slowquery_detective.core.rules.base import Suggestion
 
 CALL_COUNT_THRESHOLD = 50
 

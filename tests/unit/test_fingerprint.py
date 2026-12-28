@@ -11,7 +11,7 @@ import hypothesis
 import hypothesis.strategies as st
 import pytest
 
-from slowquery_detective.fingerprint import fingerprint
+from slowquery_detective.core.fingerprint import fingerprint
 
 # ---------------------------------------------------------------------------
 # Happy path
@@ -229,7 +229,7 @@ def test_28_property_no_literal_survives_in_canonical(literal: str) -> None:
 
 
 def test_29_repeated_calls_hit_the_lru_cache() -> None:
-    from slowquery_detective.fingerprint import _fingerprint_cached
+    from slowquery_detective.core.fingerprint import _fingerprint_cached
 
     _fingerprint_cached.cache_clear()
     sql = "SELECT * FROM orders WHERE user_id = $1 AND created_at > $2"
@@ -244,7 +244,7 @@ def test_29_repeated_calls_hit_the_lru_cache() -> None:
 
 
 def test_30_cache_bounded_and_still_correct_after_eviction() -> None:
-    from slowquery_detective.fingerprint import _fingerprint_cached
+    from slowquery_detective.core.fingerprint import _fingerprint_cached
 
     _fingerprint_cached.cache_clear()
     # Distinct templates well beyond maxsize must not corrupt results.
@@ -281,7 +281,7 @@ def test_special_string_literals_are_scrubbed(literal: str) -> None:
 
 
 def test_dollar_quoted_literal_is_scrubbed_on_the_regex_fallback() -> None:
-    from slowquery_detective.fingerprint import _canonicalize_via_regex
+    from slowquery_detective.core.fingerprint import _canonicalize_via_regex
 
     out = _canonicalize_via_regex("NOT VALID SQL ;;; $q$sekret$q$ and $$more$$")
     assert "sekret" not in out

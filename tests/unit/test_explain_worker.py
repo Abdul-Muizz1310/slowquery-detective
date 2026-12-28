@@ -20,8 +20,8 @@ from typing import Any
 
 import pytest
 
+from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.explain import ExplainJob, ExplainWorker
-from slowquery_detective.rules.base import Suggestion
 from slowquery_detective.store import InMemoryStoreWriter
 
 FID = "abcdef0123456789"
