@@ -1,12 +1,13 @@
 """Spec 08 sections 6.2, 6.3 and 7: the tokenizer, keyword form and quiet parsing.
 
-Cases PV-01 to PV-07, PV-16, PV-18 to PV-20, FP-36 to FP-38 and BD-18. PV-04 asserts the statement kind here; the spy
-form (zero sqlglot calls) belongs to the fingerprint rewrite of Task 4.
+Cases PV-01 to PV-07, PV-16, PV-18 to PV-22, FP-36 to FP-40, BD-18 and BD-19. PV-04 asserts the
+statement kind here; the spy form (zero sqlglot calls) belongs to the fingerprint rewrite of Task 4.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import string
 import time
 from collections.abc import Iterator
@@ -21,6 +22,7 @@ from slowquery_detective.core.sqltext import (
     normalize,
     statement_kind,
 )
+from tests.linear import broken_bounds
 
 ARABIC = chr(0x661) + chr(0x660)  # two Arabic-Indic digits
 
@@ -831,6 +833,199 @@ def test_BD_18_runs_of_punctuation_normalize_in_linear_time(char: str) -> None:
         start = time.perf_counter()
         normalize(sql)
         assert time.perf_counter() - start < 1.0, (char, sql[:8])
+
+
+# --------------------------------------------------------------------------
+# The closing round (spec 6.2.1): PV-21, PV-22, FP-39, FP-40, BD-19
+# --------------------------------------------------------------------------
+
+CUT = " /* truncated */"
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        # Each name is a placeholder, whatever it holds but `)`.
+        ("select %(a b)s, 'zq1kab'", "select ?, ?"),
+        ("select %()s, 'zq1kab'", "select ?, ?"),
+        ("select %(a\nb)s, 'zq1kab'", "select ?, ?"),
+        ("select x from t where id in (%(a-b)s, %(a.c)s)", "select x from t where id in(?)"),
+        # The fail-safes keyed on a driver placeholder fire for these names too.
+        ("select %(a'b)s'zq1kab'", "select ?" + CUT),
+        ("select $%(a-b)s zq1kab $$", "select ?" + CUT),
+        ("select $t%(a b)s zq1kab $t$", "select ?" + CUT),
+        ("select $$ $%(a-b)s zq1kab $$", "select ?" + CUT),
+        ("select 'a'%(a b)s, 'zq1kab'", "select ?" + CUT),
+        ("select %(a-b)s1, 'zq1kab'", "select ?" + CUT),
+        ("select E'%(a-b)s\\' zq1kab'", "select ?" + CUT),
+        # The `)s` lies past the end of the E string that holds the `%(`.
+        ("select E'x%(' || 'a)s', 'zq1kab'", "select ?" + CUT),
+        ("select E'a'\n'x%(' || 'a)s', 'zq1kab'", "select ?" + CUT),
+    ],
+)
+def test_PV_21_any_pyformat_name(sql: str, expected: str) -> None:
+    got = normalize(sql)
+    assert got.text == expected
+    assert got.truncated is expected.endswith(CUT)
+    assert "zq1kab" not in got.text
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        # asyncpg sends one string constant that holds `)s`.
+        ("select 10 %('a)s zq1kab', 1)", "select ? ?" + CUT),
+        ("select 10 %(length('(a)s zq1kab'))", "select ? ?" + CUT),
+        ('select 10 %("a)s zq1kab", 1)', "select ? ?" + CUT),
+        ("select 10 %($$a)s zq1kab$$, 1)", "select ? ?" + CUT),
+        ("select 10 %(a -- )s zq1kab\n)", "select ? ?" + CUT),
+        ("select 10 %(a /* )s zq1kab */)", "select ? ?" + CUT),
+        ("select %(a'b)s, x", "select ?" + CUT),
+        # A placeholder that starts inside a token and ends after it.
+        ("select 'x%('a)s zq1kab'", "select ?" + CUT),
+        ("select N'x%('a)s zq1kab'", "select ?" + CUT),
+        ('select "x%("a)s zq1kab"', "select ?" + CUT),
+        ('select U&"x%("a)s zq1kab"', "select ?" + CUT),
+        ("select 1 /* %(*/a)s zq1kab */", "select ? ?" + CUT),
+        ("select 1 -- %(\n)s zq1kab\n, 2", "select ? ?" + CUT),
+        ("select 1 -- %(\r)s zq1kab\n, 2", "select ? ?" + CUT),
+        ("select $$x%($$a)s zq1kab$$", "select ?" + CUT),
+        # A name inside a token that holds a delimiter: the readings end the token apart.
+        ("select 1 /* %(/*)s */ ' */ zq1kab '", "select ? ?" + CUT),
+    ],
+)
+def test_PV_21_a_name_that_moves_a_boundary_cuts_the_text(sql: str, expected: str) -> None:
+    got = normalize(sql)
+    assert got.text == expected
+    assert got.truncated
+    assert "zq1kab" not in got.text
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        # Not placeholders for the driver: no `)`, or no `s` right after it.
+        ("select a %(b) from t", "select a % (b) from t"),
+        ("select a %(b", "select a % (b"),
+        ("select a %%(b)s from t", "select a % (b) s from t"),
+        # A name inside a token that ends in that token and holds no delimiter.
+        ("select 'x%(a-b)s y', c", "select ?, c"),
+        ('select "x%(a)s", c', 'select "x%(a)s", c'),
+        ("select 1 /* %(a\nb)s */, c", "select ?, c"),
+        ("select 1 -- %(a)s\n, c", "select ?, c"),
+        ("select $$%(a-b)s$$, c", "select ?, c"),
+        (
+            "select a from t where b like '50%(' and c = 1",
+            "select a from t where b like ? and c = ?",
+        ),
+    ],
+)
+def test_PV_21_text_that_moves_no_boundary_stays(sql: str, expected: str) -> None:
+    got = normalize(sql)
+    assert (got.text, got.truncated) == (expected, False)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("SET app.k = zqs64; SELECT 1;", "set app.k = ?; select ?;"),
+        ("SET LOCAL app.k = zqs64; SELECT 1;", "set local app.k = ?; select ?;"),
+        ("ALTER ROLE r SET app.k TO zqs64; SELECT 1;", "alter role r set app.k to ?; select ?;"),
+        ("SELECT 1; SET app.k = zqs64;", "select ?; set app.k = ?;"),
+        ("SET TIME ZONE zqs64; SET app.k = zqs64;", "set time zone ?; set app.k = ?;"),
+        # The statements rule 10 keeps.
+        ("UPDATE t SET a = b; SELECT 1;", "update t set a = b; select ?;"),
+        ("SET ROLE r; UPDATE t SET a = b;", "set role r; update t set a = b;"),
+    ],
+)
+def test_PV_22_begin_atomic_first_set_is_scrubbed(body: str, expected: str) -> None:
+    for option, text in (("", ""), (" SET x TO zqs64", " set x to ?")):
+        got = norm(f"CREATE FUNCTION f() RETURNS int LANGUAGE sql{option} BEGIN ATOMIC {body} END")
+        assert got == (
+            f"create function f() returns int language sql{text} begin atomic {expected} end"
+        )
+
+
+def test_PV_22_nested_bodies_do_not_exhaust_the_stack() -> None:
+    sql = "create function f() begin atomic " * 1_900 + "set app.k = zqs64"
+    got = normalize(sql)
+    assert not got.truncated
+    assert got.text.endswith("begin atomic set app.k = ?")
+
+
+PAD = "select 1 " + "x" * MAX_INPUT_CHARS
+
+
+@pytest.mark.parametrize(
+    "opened",
+    [
+        "select x from t where id in (1, 2",
+        "select x from t where id = any (array[1, 2",
+        "insert into t values (1), (2",
+        "insert into t values (1), (1), (2",
+        "select x from t where (a, b) in ((1, 2), (3",
+    ],
+)
+def test_FP_39_semicolon_ends_list_before_cut(opened: str) -> None:
+    ended = normalize(f"{opened}; drop table t; {PAD}")
+    assert ended.truncated
+    assert ended.multi_statement
+    assert "; drop table t; select ?" in ended.text
+
+    cut = normalize(f"{opened}, {'3, ' * MAX_INPUT_CHARS}")
+    assert cut.truncated
+    assert len(cut.text) < 80  # collapsed to its first element or row
+
+
+def test_FP_39_the_same_list_with_no_semicolon_collapses() -> None:
+    sql = "select x from t where id in (1, 2" + ", 3" * MAX_INPUT_CHARS
+    assert normalize(sql).text == "select x from t where id in(?" + CUT
+
+
+def test_FP_40_c4_on_arrays_and_non_collapsible_lists() -> None:
+    bound = ", ".join(f"${k}::INTEGER" for k in range(1, 20_000))
+    array = normalize(f"select x from t where id = any (array[{bound}])")
+    assert array.text == "select x from t where id = any(array[?::integer" + CUT
+
+    mixed = normalize("select x from t where id in (t.a, " + "1, " * MAX_INPUT_CHARS)
+    assert mixed.text.startswith("select x from t where id in(t.a, ?, ?, ?")
+    assert mixed.truncated
+
+    failed = normalize("select x from t where id in (1, 2, 'a'%s, " + "1, " * MAX_INPUT_CHARS)
+    assert failed.text == "select x from t where id in(?, ?, ? ?" + CUT
+
+
+# Each shape is a head, a unit repeated to the size, and a tail at the very end.
+BD_19_SHAPES = {
+    "%(": ("", "%(", ""),
+    "$%(": ("", "$%(", ""),
+    "%(a": ("", "%(a", ""),
+    "%( then )x": ("", "%(", ")x"),
+    "$%( then )x": ("", "$%(", ")x"),
+    "E string": ("E'", "%(", "'"),
+    "E string continuation": ("E'a'\n'", "%(", "'"),
+}
+
+
+def bd_19_input(shape: str, size: int) -> str:
+    head, unit, tail = BD_19_SHAPES[shape]
+    room = size - len(head) - len(tail)
+    return head + (unit * (room // len(unit) + 1))[:room] + tail
+
+
+@pytest.mark.parametrize("shape", BD_19_SHAPES)
+def test_BD_19_percent_paren_runs_are_linear(shape: str) -> None:
+    assert broken_bounds(normalize, lambda size: bd_19_input(shape, size)) == []
+
+
+def test_BD_19_the_rule_fails_a_per_position_search() -> None:
+    """The control: a search for ``)`` from every ``%(`` is quadratic, and the rule says so."""
+    named = re.compile(r"%\([^)]*\)s")
+
+    def per_position(text: str) -> int:
+        return sum(1 for m in re.finditer(r"%\(", text) if named.match(text, m.start()))
+
+    assert broken_bounds(per_position, lambda size: bd_19_input("%(", size), calls=2)
 
 
 # --------------------------------------------------------------------------

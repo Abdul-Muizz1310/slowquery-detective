@@ -76,7 +76,14 @@ junk = st.sampled_from(
 openers = st.sampled_from(["", "", " ", "'", "\\'", "\\", "$$"])
 # Driver placeholders a body may hold. They are written raw, after the body is
 # escaped, so ``\%s`` and ``%s\'`` reach the text as written.
-raw_junk = st.sampled_from(["%s", "%(a)s", "\\%s", "%s\\'", "%%s", "$%s", "$t%s"])
+# A pyformat name holds any character but ``)`` (spec 6.2.1), and a bare ``%(`` or ``)s``
+# lets a placeholder start in one token and end in another.
+raw_junk = st.sampled_from(
+    [
+        *("%s", "%(a)s", "\\%s", "%s\\'", "%%s", "$%s", "$t%s"),
+        *("%()s", "%(a-b)s", "%(a\nb)s", "%(a'b)s", "$%(a b)s", "%(", ")s"),
+    ]
+)
 
 
 def _q(body: str) -> str:
@@ -178,11 +185,24 @@ def qualified_numbers(draw: st.DrawFn) -> str:
 
 @st.composite
 def comments(draw: st.DrawFn) -> str:
-    s = draw(sentinels)
-    return draw(st.sampled_from([f"-- {s}\n", f"/* {s} */", f"/* a /* {s} */ b */"]))
+    s, t, raw = draw(sentinels), draw(sentinels), draw(raw_junk)
+    return draw(
+        st.sampled_from(
+            [
+                f"-- {s}\n",
+                f"/* {s} */",
+                f"/* a /* {s} */ b */",
+                f"-- {s}{raw} {t}\n",
+                f"/* {s}{raw} {t} */",
+            ]
+        )
+    )
 
 
 PLACEHOLDERS = ["$1", "$22", "%s", "%s", "%(a)s", "%(a)s", ":p"]
+# Names the driver accepts though they are no word (spec 6.2.1, PV-21).
+ODD_NAMES = ["%()s", "%(a-b)s", "%(a b)s", "%(a\nb)s", "%(a'b)s", '%(a"b)s', "%(a$$b)s"]
+NAME_ENDS = ["%(", ")s"]  # the two ends of a placeholder, so its name can span tokens
 IDENTIFIERS = [
     "a",
     "col1",
@@ -194,6 +214,8 @@ IDENTIFIERS = [
     "s",
     '"Col"',
     'U&"d\\0061t"',
+    '"c%("',
+    '"c)s"',
     "a$b",
     "²a",
     "番目",
@@ -229,6 +251,8 @@ _ATOM_KINDS = [
     st.sampled_from(BARE_DOLLARS),
     st.sampled_from(PLACEHOLDERS),
     st.sampled_from(PLACEHOLDERS),
+    st.sampled_from(ODD_NAMES),
+    st.sampled_from(NAME_ENDS),
     st.sampled_from(IDENTIFIERS),
     st.sampled_from(KEYWORDS),
     st.sampled_from(OPERATORS),
@@ -260,7 +284,7 @@ def soups(draw: st.DrawFn) -> str:
     return fill_sentinels("".join(parts), draw(st.integers(min_value=0, max_value=2**32)))
 
 
-_PYFORMAT_RE = re.compile(r"%%|%\(\w+\)s|%s")
+_PYFORMAT_RE = re.compile(r"%%|%\([^)]*\)s|%s")
 # What a driver puts where a placeholder was: a server-side parameter, a bound
 # string, and a bound string that holds a backslash (psycopg2 adds the space).
 BINDINGS = ["$1", "'v'", " E'v'"]
