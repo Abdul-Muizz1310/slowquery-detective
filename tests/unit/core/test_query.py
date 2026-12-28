@@ -95,6 +95,9 @@ def test_RU_04_aliased_and_qualified_joins() -> None:
         ("date_trunc('day', a) = $1", []),
         ("pg_catalog.lower(a) = $1", []),
         ('"MyFn"(a) = $1', []),
+        ("$1 = ALL (a)", []),
+        ("$1 = ANY (a)", []),
+        ("$1 = SOME (a)", []),
     ],
 )
 def test_RU_04_which_conjuncts_are_predicates(
@@ -126,6 +129,13 @@ def test_RU_04_a_qualifier_must_name_a_table_of_the_scope() -> None:
     ]
     assert predicates("SELECT 1 FROM s.t WHERE s.t.a = $1") == [("t", "a", "eq", None)]
     assert predicates("SELECT 1 FROM s.t WHERE z.t.a = $1") == [(None, "a", "eq", None)]
+    assert predicates("SELECT 1 FROM s.t AS x WHERE s.x.a = $1") == [(None, "a", "eq", None)]
+
+
+def test_RU_04_a_column_alias_list_renames_columns() -> None:
+    q = query("SELECT * FROM users AS u(email) WHERE u.email = $1 ORDER BY email")
+    assert [p.column.table for p in q.predicates] == [None]
+    assert [k.column.table for k in q.order_by] == [None]
 
 
 @pytest.mark.parametrize(
@@ -157,6 +167,7 @@ def test_RU_04_select_star_reads_the_outermost_projection(sql: str, star: bool) 
         ("b_alias", [("b", None, False, None)]),  # an output name wins over a column
         ("fn_alias", [("c", "lower", False, None)]),
         ("sum_alias", []),
+        ("t.b_alias", [("b_alias", None, False, None)]),  # a qualified name is never an output
         # One key that is no column hides the order, so no rule reads a prefix as the whole.
         ("a, 1", []),
         ("a, a + 1", []),
@@ -172,6 +183,27 @@ def test_RU_04_order_keys(order: str, expected: list[tuple[str, str | None, bool
     ] == expected
     for key in q.order_by:
         assert key.column.table == TableRef(schema_name=None, name="t", alias=None)
+
+
+@pytest.mark.parametrize(
+    "projection",
+    [
+        "created_at::date",
+        "(created_at::date)",
+        "(SELECT x.created_at FROM x LIMIT 1)",
+        "f(a, b) AS created_at",
+        "created_at(a, b)",
+    ],
+)
+def test_RU_04_an_output_name_hides_the_column(projection: str) -> None:
+    """Postgres names each of these outputs ``created_at`` and sorts by the output."""
+    assert query(f"SELECT {projection} FROM t ORDER BY created_at").order_by == ()
+    [key] = query(f"SELECT {projection} FROM t ORDER BY t.created_at").order_by
+    assert key.column.table is not None
+
+
+def test_RU_04_a_parenthesized_root_keeps_its_order() -> None:
+    assert [k.column.column for k in query("(SELECT a FROM t ORDER BY a)").order_by] == ["a"]
 
 
 def test_RU_04_only_the_outermost_order_counts() -> None:
@@ -198,3 +230,26 @@ def test_RU_05_a_table_named_like_a_cte_needs_its_schema() -> None:
     q = query("WITH t AS (SELECT 1 AS a) SELECT 1 FROM t JOIN s.t AS real ON true WHERE real.b = 1")
     assert [t.name for t in q.tables] == ["t"]
     assert q.tables[0].schema_name == "s"
+
+
+def test_RU_05_inside_its_own_definition_a_cte_name_is_the_table() -> None:
+    q = query(
+        "WITH orders AS (SELECT * FROM orders WHERE a = $1), late AS (SELECT * FROM orders WHERE b = $2) "
+        "SELECT * FROM orders JOIN late ON true WHERE orders.c = $3 AND late.d = $4"
+    )
+    assert [t.name for t in q.tables] == ["orders"]
+    resolved = {p.column.column: p.column.table is not None for p in q.predicates}
+    assert resolved == {"a": True, "b": False, "c": False, "d": False}
+
+
+def test_RU_05_a_recursive_cte_names_itself() -> None:
+    q = query(
+        "WITH RECURSIVE tree AS (SELECT * FROM nodes WHERE root = $1 UNION ALL "
+        "SELECT n.* FROM nodes n JOIN tree ON tree.id = n.parent WHERE tree.depth < $2) "
+        "SELECT * FROM tree"
+    )
+    assert [t.name for t in q.tables] == ["nodes", "nodes"]  # with and without the alias
+    assert {p.column.column: p.column.table is not None for p in q.predicates} == {
+        "root": True,
+        "depth": False,
+    }

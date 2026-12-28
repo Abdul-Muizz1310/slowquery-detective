@@ -132,6 +132,12 @@ def test_FP_08_function_arity_is_structure() -> None:
         ["date_add(a, cast(? as interval))", "date_add(a, cast(? as interval), ?)"],
         ["now()", "current_timestamp"],
         ["char_length(a)", "length(a)"],
+        ["initcap(a)", "initcap(a, ?)"],
+        ["ceil(a)", "ceiling(a)", "floor(a)"],
+        ["string_agg(a, ?)", "string_agg(a, ? order by b)", "string_agg(distinct a, ?)"],
+        ["json_agg(a)", "json_agg(a order by b)", "jsonb_agg(a)"],
+        ["date_part(?, a)", "extract(year from a)"],
+        ["chr(a)", "decode(a, ?)", "convert(a, ?, ?)"],
     ],
     ids=lambda calls: calls[0],
 )

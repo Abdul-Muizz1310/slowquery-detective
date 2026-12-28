@@ -109,6 +109,9 @@ def without(key: str) -> dict[str, Any]:
         {"Plan": node(Filter="x" * 70_000)},
         {"Plan": node(**{"Sort Key": ["x" * 70_000]})},
         {"Plan": node(**{"Made Up": "x" * 70_000})},
+        # The model's field names are no Postgres keys: they must not slip past the limits.
+        {"Plan": node(plans=[node()])},
+        {"Plan": without("Node Type") | {"node_type": "Seq Scan"}},
     ],
     ids=lambda raw: repr(raw)[:40],
 )
