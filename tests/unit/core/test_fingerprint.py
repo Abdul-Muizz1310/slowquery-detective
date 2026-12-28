@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections.abc import Iterator
 from importlib import import_module
 from typing import Any
@@ -121,6 +122,28 @@ def test_FP_08_function_arity_is_structure() -> None:
     assert fid("SELECT coalesce($1, $2)") != fid("SELECT coalesce($1)")
 
 
+@pytest.mark.parametrize(
+    "calls",
+    [
+        ["sha256(a)", "sha384(a)", "sha512(a)"],
+        ["regexp_like(a, ?, ?)", "regexp_like(a, ?)"],
+        ["log10(a)", "log(?, a)", "log(a)"],
+        ["strpos(a, ?)", "position(? in a)"],
+        ["date_add(a, cast(? as interval))", "date_add(a, cast(? as interval), ?)"],
+        ["now()", "current_timestamp"],
+        ["char_length(a)", "length(a)"],
+    ],
+    ids=lambda calls: calls[0],
+)
+def test_FP_08_a_call_keeps_its_name_and_arguments(calls: list[str]) -> None:
+    prints = [fingerprint(f"SELECT {call} FROM t") for call in calls]
+    assert [fp.canonical_sql for fp in prints] == [f"select {call} from t" for call in calls]
+    assert all(fp.path == "ast" for fp in prints)
+    assert fid("SELECT a FROM t WHERE regexp_like(a, $1, 'i')") != fid(
+        "SELECT a FROM t WHERE a ~ $1"
+    )
+
+
 def test_FP_09_rows_that_differ_do_not_collapse() -> None:
     text = canon("INSERT INTO t (a, b) VALUES ($1, DEFAULT), ($2, $3)")
     assert text == "insert into t (a, b) values (?, default), (?, ?)"
@@ -233,6 +256,11 @@ def test_FP_19_canonical_text_form(key: tuple[str, str]) -> None:
         ("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = 1", "merge"),
         ("WITH a AS (INSERT INTO t VALUES (1) RETURNING id) SELECT * FROM a", "insert"),
         ("WITH a AS (SELECT 1) DELETE FROM t", "delete"),
+        (
+            "WITH a AS (WITH b AS (INSERT INTO t VALUES (1) RETURNING id) SELECT * FROM b), "
+            "c AS (DELETE FROM u RETURNING id) SELECT * FROM a, c",
+            "insert",  # depth first: `b` is read before `c`
+        ),
         ("CALL f(1)", "utility"),
         ("DO $$ select 1 $$", "utility"),
         ("VACUUM t", "utility"),
@@ -248,6 +276,13 @@ def test_FP_23_kinds(sql: str, kind: str) -> None:
     assert (fp.path == "keyword") == (kind == "utility")
     assert (fp.query is not None) == (fp.path == "ast" and kind == "select")
     assert is_explainable(fp) == (fp.path == "ast" and kind == "select")
+
+
+@pytest.mark.parametrize("target", ["n", "TEMP n", "UNLOGGED n"])
+def test_FP_23_select_into_makes_no_explain_job(target: str) -> None:
+    fp = fingerprint(f"SELECT * INTO {target} FROM t WHERE a = $1")
+    assert (fp.kind, fp.path, fp.query) == ("select", "cheap", None)
+    assert not is_explainable(fp)
 
 
 @pytest.mark.parametrize(
@@ -384,6 +419,30 @@ def test_FP_33_unicode_identifiers_stay_and_tagged_strings_go() -> None:
 def test_FP_34_deep_nesting_takes_the_cheap_path() -> None:
     fp = fingerprint("SELECT " + "(" * 3_000 + "1" + ")" * 3_000)
     assert (fp.path, fp.kind) == ("cheap", "select")
+
+
+@pytest.mark.parametrize(
+    ("opener", "closer", "depth", "path"),
+    [
+        ("array[", "]", 6, "ast"),
+        ("array[", "]", 7, "cheap"),
+        ("array[", "]", 200, "cheap"),
+        ("(array[", "])", 7, "cheap"),
+        ("decode(a, b, ", ")", 18, "ast"),
+        ("strpos(a, ", ")", 18, "ast"),
+    ],
+)
+def test_FP_34_nested_calls_and_arrays_stay_cheap_to_read(
+    opener: str, closer: str, depth: int, path: str
+) -> None:
+    start = time.perf_counter()
+    fp = fingerprint("SELECT " + opener * depth + "1" + closer * depth)
+    assert time.perf_counter() - start < 1.0
+    assert fp.path == path
+
+
+def test_FP_34_brackets_side_by_side_are_not_nested() -> None:
+    assert fingerprint("SELECT " + ", ".join(["array[1]", "a[1]"] * 20) + " FROM t").path == "ast"
 
 
 # --------------------------------------------------------------------------
@@ -574,8 +633,9 @@ def test_BD_02_the_normalized_cache_holds_8_mib_in_lru_order() -> None:
     assert cache.total_bytes == 8 * mib
     assert cache.get("b") is None
     assert cache.get("a") is not None
-    cache.put("a", entry(2))  # replacing an entry returns its bytes
+    cache.put("a", entry(2))  # replacing an entry returns its bytes, so nothing is evicted
     assert cache.total_bytes == 7 * mib + 2
+    assert len(cache) == 8
     cache.clear()
     assert (cache.total_bytes, len(cache)) == (0, 0)
 
