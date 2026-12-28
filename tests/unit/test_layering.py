@@ -279,7 +279,6 @@ _STDLIB_ONLY: frozenset[str] = frozenset({"core.sqltext"})
 _KNOWN_DEBT: dict[tuple[str, str], str] = {
     ("fastapi", "httpx"): "T14 moves the keep-alive client into llm.py",
 }
-_KNOWN_CYCLE_PREFIX = "core.rules."  # rules/base.py registers rule modules lazily; T7 rewrites it
 
 
 def _module_name(path: Path) -> str:
@@ -449,10 +448,7 @@ def test_API_04_known_debt_is_still_debt() -> None:
 
 def test_API_04_no_first_party_import_cycles() -> None:
     _, graph = _violations()
-    unexpected = [
-        c for c in _cycles(graph) if not all(m.startswith(_KNOWN_CYCLE_PREFIX) for m in c)
-    ]
-    assert unexpected == []
+    assert _cycles(graph) == []
 
 
 def test_API_04_asyncpg_and_psycopg_are_never_imported_by_name() -> None:

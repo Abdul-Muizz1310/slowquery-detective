@@ -84,4 +84,9 @@ def test_RU_06_the_recorded_plans_do_make_the_rules_fire() -> None:
         for name, entry in RECORDED.items()
         for s in rules_on(name, entry["plan"][0]).suggestions
     }
-    assert fired >= {"selective_seq_scan", "function_in_where"}
+    assert fired >= {
+        "selective_seq_scan",
+        "join_key_index",
+        "sort_without_index",
+        "function_in_where",
+    }
