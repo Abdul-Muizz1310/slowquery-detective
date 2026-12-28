@@ -85,24 +85,28 @@ def notes_of(changelog: str, version: str) -> str:
     raise AssetError(f"CHANGELOG.md has no entry for {version}")
 
 
-def _files_of(folder: Path, version: str) -> dict[str, bytes]:
-    """The files of this run by name, with the sums. Exactly these belong to a release."""
+def _files_of(folder: Path, version: str) -> dict[str, Path]:
+    """The files of this run by name, with the sums. Exactly these belong to a release.
+
+    Each artifact has a folder of its own, so the showcase job cannot stand in for the build.
+    """
     expected = {
-        f"slowquery_detective-{version}-py3-none-any.whl",
-        f"slowquery_detective-{version}.tar.gz",
-        f"showcase-slowquery-detective-{version}.json",
-        f"docs-slowquery-detective-{version}.json",
+        f"dist/slowquery_detective-{version}-py3-none-any.whl",
+        f"dist/slowquery_detective-{version}.tar.gz",
+        f"showcase/showcase-slowquery-detective-{version}.json",
+        f"showcase/docs-slowquery-detective-{version}.json",
     }
-    found = {path.name for path in folder.iterdir()} - {SUMS}
+    found = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if not p.is_dir()} - {SUMS}
     if found != expected:
         raise AssetError(f"not the files of {version}: {', '.join(sorted(found ^ expected))}")
-    files = {name: (folder / name).read_bytes() for name in sorted(expected)}
-    sums = [f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items()]
-    return files | {SUMS: "".join(sums).encode()}
+    files = {path.name: path for path in map(folder.joinpath, expected)}
+    lines = [f"{hashlib.sha256(files[n].read_bytes()).hexdigest()}  {n}\n" for n in sorted(files)]
+    (folder / SUMS).write_text("".join(lines), encoding="utf-8")
+    return files | {SUMS: folder / SUMS}
 
 
 def attach(github: ReleaseHost, tag: str, folder: Path, *, notes: str) -> None:
-    """Make the release of ``tag`` hold exactly the files in ``folder`` and their sums.
+    """Make the release of ``tag`` hold exactly the files of this run and their sums.
 
     Raises:
         AssetError: a file is missing, or the release holds something else.
@@ -118,7 +122,7 @@ def attach(github: ReleaseHost, tag: str, folder: Path, *, notes: str) -> None:
         name = asset["name"]
         if name not in files:
             raise AssetError(f"the release holds {name}, which this run did not build")
-        if asset["state"] != "uploaded" or github.read(asset["id"]) != files[name]:
+        if asset["state"] != "uploaded" or github.read(asset["id"]) != files[name].read_bytes():
             raise AssetError(f"the release holds {name} with other bytes; nothing was replaced")
     missing = sorted(files.keys() - {asset["name"] for asset in held})
 
@@ -129,8 +133,7 @@ def attach(github: ReleaseHost, tag: str, folder: Path, *, notes: str) -> None:
     if not releases:
         github.create_draft(tag, prerelease=prerelease, notes=notes)
     if missing:
-        (folder / SUMS).write_bytes(files[SUMS])
-        github.upload(tag, [folder / name for name in missing])
+        github.upload(tag, [files[name] for name in missing])
     # Publishing locks the files, so what was uploaded is counted first.
     [draft] = github.releases_of(tag)
     if {asset["name"] for asset in draft["assets"]} != files.keys():
