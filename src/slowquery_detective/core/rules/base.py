@@ -14,7 +14,7 @@ from typing import Annotated, Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from slowquery_detective.core.catalog import CatalogFacts
+from slowquery_detective.core.catalog import CatalogFacts, RelationFacts
 from slowquery_detective.core.ddl import IndexCandidate, IndexKey, render_create_index
 from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.query import ParsedQuery
@@ -146,6 +146,18 @@ def _is_covered(candidate: IndexCandidate, catalog: CatalogFacts) -> bool:
         and not index.partial
         and index.method == "btree"
         and tuple(map(_existing_key, index.keys[: len(wanted)])) == wanted
+        for index in relation.indexes
+    )
+
+
+def leads_an_index(relation: RelationFacts, column: str) -> bool:
+    """True when a valid, full index has ``column`` as its first key, so an equality can use it."""
+    return any(
+        index.valid
+        and not index.partial
+        and index.method in ("btree", "hash")
+        and bool(index.keys)
+        and _existing_key(index.keys[0]) == (column, None)
         for index in relation.indexes
     )
 

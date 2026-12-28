@@ -160,7 +160,7 @@ def _output_name(node: exp.Expression) -> str:
     return ""
 
 
-def _conjuncts(node: exp.Expression | None) -> Iterator[exp.Expression]:
+def conjuncts(node: exp.Expression | None) -> Iterator[exp.Expression]:
     """The top-level ``AND`` operands of a condition, left to right."""
     stack = [node]
     while stack:
@@ -275,7 +275,7 @@ def parsed_query(tree: exp.Expression) -> ParsedQuery:
     for scope in scopes.values():
         tables.update((s.table, None) for s in scope.sources if s.table is not None)
         for condition in scope.conditions:
-            for conjunct in _conjuncts(condition):
+            for conjunct in conjuncts(condition):
                 predicate = _predicate(conjunct, scope)
                 if predicate is not None:
                     predicates.append(predicate)

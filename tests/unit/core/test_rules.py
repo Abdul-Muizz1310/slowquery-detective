@@ -12,9 +12,6 @@ from typing import Any
 import pytest
 import sqlglot
 from pydantic import ValidationError
-from slowquery_detective.core.rules.join_key_index import JoinKeyIndex
-from slowquery_detective.core.rules.select_star_wide_table import SelectStarWideTable
-from slowquery_detective.core.rules.sort_without_index import SortWithoutIndex
 
 from slowquery_detective.core.ddl import IndexCandidate, IndexKey, render_create_index
 from slowquery_detective.core.plan import PlanNode
@@ -27,7 +24,10 @@ from slowquery_detective.core.rules.base import (
     Suggestion,
 )
 from slowquery_detective.core.rules.function_in_where import FunctionInWhere
+from slowquery_detective.core.rules.join_key_index import JoinKeyIndex
+from slowquery_detective.core.rules.select_star_wide_table import SelectStarWideTable
 from slowquery_detective.core.rules.selective_seq_scan import SelectiveSeqScan
+from slowquery_detective.core.rules.sort_without_index import SortWithoutIndex
 from tests.rule_contexts import candidate, context, function, index, node, relation, scan
 
 
@@ -527,7 +527,7 @@ def sort_plan(
     return node("Limit", node(kind, under, sort_key=keys, total_cost=cost))
 
 
-SORTED = relation("t", a=5, o=None, name=None)
+SORTED = relation("t", a=5, o=None, label=None)
 
 
 @pytest.mark.parametrize(
@@ -540,9 +540,9 @@ SORTED = relation("t", a=5, o=None, name=None)
         (("t.o DESC NULLS LAST",), None),
         (("t.o NULLS FIRST",), None),
         (("t.o", "t.a"), "o"),
-        (("(lower(t.name))",), "lower(name)"),
-        (("(lower(t.name)) DESC",), "lower(name) desc"),
-        (("(upper(t.name))",), None),  # not known to be immutable
+        (("(lower(t.label))",), "lower(label)"),
+        (("(lower(t.label)) DESC",), "lower(label) desc"),
+        (("(upper(t.label))",), None),  # not known to be immutable
         (("((t.o || 'x'::text))",), None),
         (("(count(*)) DESC",), None),
         (("other.o",), None),
