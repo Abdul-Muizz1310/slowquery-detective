@@ -1,0 +1,292 @@
+{
+  "scheme": 2,
+  "entries": [
+    {
+      "name": "any_array",
+      "driver": "asyncpg",
+      "statement": "SELECT users.id \nFROM users \nWHERE users.id = ANY (ARRAY[$1::INTEGER, $2::INTEGER])",
+      "id": "c24694cc9dc9fd42",
+      "canonical_sql": "select users.id from users where users.id = any(array[cast(? as int)])"
+    },
+    {
+      "name": "any_array",
+      "driver": "psycopg",
+      "statement": "SELECT users.id \nFROM users \nWHERE users.id = ANY (ARRAY[%(param_1)s::INTEGER, %(param_2)s::INTEGER])",
+      "id": "c24694cc9dc9fd42",
+      "canonical_sql": "select users.id from users where users.id = any(array[cast(? as int)])"
+    },
+    {
+      "name": "between_like_case",
+      "driver": "asyncpg",
+      "statement": "SELECT CASE WHEN (orders.total > $1::INTEGER) THEN $2::VARCHAR ELSE $3::VARCHAR END AS anon_1, lower(orders.status) AS lower_1 \nFROM orders \nWHERE orders.total BETWEEN $4::INTEGER AND $5::INTEGER AND orders.status LIKE $6::VARCHAR",
+      "id": "b19602a777dfddf6",
+      "canonical_sql": "select case when (orders.total > cast(? as int)) then cast(? as varchar) else cast(? as varchar) end as anon_1, lower(orders.status) as lower_1 from orders where orders.total between cast(? as int) and cast(? as int) and orders.status like cast(? as varchar)"
+    },
+    {
+      "name": "between_like_case",
+      "driver": "psycopg",
+      "statement": "SELECT CASE WHEN (orders.total > %(total_1)s::INTEGER) THEN %(param_1)s::VARCHAR ELSE %(param_2)s::VARCHAR END AS anon_1, lower(orders.status) AS lower_1 \nFROM orders \nWHERE orders.total BETWEEN %(total_2)s::INTEGER AND %(total_3)s::INTEGER AND orders.status LIKE %(status_1)s::VARCHAR",
+      "id": "b19602a777dfddf6",
+      "canonical_sql": "select case when (orders.total > cast(? as int)) then cast(? as varchar) else cast(? as varchar) end as anon_1, lower(orders.status) as lower_1 from orders where orders.total between cast(? as int) and cast(? as int) and orders.status like cast(? as varchar)"
+    },
+    {
+      "name": "call",
+      "driver": "hand",
+      "statement": "CALL charge_card('4111111111111111', 'tok_live')",
+      "id": "dd5db44120304698",
+      "canonical_sql": "call charge_card(?, ?)"
+    },
+    {
+      "name": "cte",
+      "driver": "asyncpg",
+      "statement": "WITH recent AS \n(SELECT orders.user_id AS user_id \nFROM orders \nWHERE orders.total > $1::NUMERIC(10, 2))\n SELECT users.email \nFROM users JOIN recent ON recent.user_id = users.id",
+      "id": "62b9172f0317522f",
+      "canonical_sql": "with recent as (select orders.user_id as user_id from orders where orders.total > cast(? as decimal(10, 2))) select users.email from users join recent on recent.user_id = users.id"
+    },
+    {
+      "name": "cte",
+      "driver": "psycopg",
+      "statement": "WITH recent AS \n(SELECT orders.user_id AS user_id \nFROM orders \nWHERE orders.total > %(total_1)s)\n SELECT users.email \nFROM users JOIN recent ON recent.user_id = users.id",
+      "id": "368a2da6bd02cf5f",
+      "canonical_sql": "with recent as (select orders.user_id as user_id from orders where orders.total > ?) select users.email from users join recent on recent.user_id = users.id"
+    },
+    {
+      "name": "data_modifying_cte",
+      "driver": "hand",
+      "statement": "WITH d AS (DELETE FROM jobs WHERE id = 1 RETURNING id) SELECT id FROM d",
+      "id": "55edbb029b425efe",
+      "canonical_sql": "with d as (delete from jobs where id = ? returning id) select id from d"
+    },
+    {
+      "name": "delete",
+      "driver": "asyncpg",
+      "statement": "DELETE FROM orders WHERE orders.user_id = $1::INTEGER",
+      "id": "addd18e3418a1b65",
+      "canonical_sql": "delete from orders where orders.user_id = cast(? as int)"
+    },
+    {
+      "name": "delete",
+      "driver": "psycopg",
+      "statement": "DELETE FROM orders WHERE orders.user_id = %(user_id_1)s::INTEGER",
+      "id": "addd18e3418a1b65",
+      "canonical_sql": "delete from orders where orders.user_id = cast(? as int)"
+    },
+    {
+      "name": "exists",
+      "driver": "asyncpg",
+      "statement": "SELECT users.id \nFROM users \nWHERE EXISTS (SELECT * \nFROM orders \nWHERE orders.user_id = users.id AND orders.status = $1::VARCHAR)",
+      "id": "9568f6b7ce59bf45",
+      "canonical_sql": "select users.id from users where exists(select * from orders where orders.user_id = users.id and orders.status = cast(? as varchar))"
+    },
+    {
+      "name": "exists",
+      "driver": "psycopg",
+      "statement": "SELECT users.id \nFROM users \nWHERE EXISTS (SELECT * \nFROM orders \nWHERE orders.user_id = users.id AND orders.status = %(status_1)s::VARCHAR)",
+      "id": "9568f6b7ce59bf45",
+      "canonical_sql": "select users.id from users where exists(select * from orders where orders.user_id = users.id and orders.status = cast(? as varchar))"
+    },
+    {
+      "name": "for_update",
+      "driver": "asyncpg",
+      "statement": "SELECT orders.id \nFROM orders \nWHERE orders.id = $1::BIGINT FOR UPDATE SKIP LOCKED",
+      "id": "ca0fd0fe212b5306",
+      "canonical_sql": "select orders.id from orders where orders.id = cast(? as bigint) for update skip locked"
+    },
+    {
+      "name": "for_update",
+      "driver": "psycopg",
+      "statement": "SELECT orders.id \nFROM orders \nWHERE orders.id = %(id_1)s::BIGINT FOR UPDATE SKIP LOCKED",
+      "id": "ca0fd0fe212b5306",
+      "canonical_sql": "select orders.id from orders where orders.id = cast(? as bigint) for update skip locked"
+    },
+    {
+      "name": "group_having",
+      "driver": "asyncpg",
+      "statement": "SELECT orders.status, count(*) AS count_1, sum(orders.total) AS sum_1 \nFROM orders GROUP BY orders.status \nHAVING count(*) > $1::INTEGER",
+      "id": "589023b55d76a5aa",
+      "canonical_sql": "select orders.status, count(*) as count_1, sum(orders.total) as sum_1 from orders group by orders.status having count(*) > cast(? as int)"
+    },
+    {
+      "name": "group_having",
+      "driver": "psycopg",
+      "statement": "SELECT orders.status, count(*) AS count_1, sum(orders.total) AS sum_1 \nFROM orders GROUP BY orders.status \nHAVING count(*) > %(count_2)s::INTEGER",
+      "id": "589023b55d76a5aa",
+      "canonical_sql": "select orders.status, count(*) as count_1, sum(orders.total) as sum_1 from orders group by orders.status having count(*) > cast(? as int)"
+    },
+    {
+      "name": "in_list",
+      "driver": "asyncpg",
+      "statement": "SELECT users.id, users.email \nFROM users \nWHERE users.id IN ($1::INTEGER, $2::INTEGER, $3::INTEGER)",
+      "id": "bf55189b3e7667a8",
+      "canonical_sql": "select users.id, users.email from users where users.id in (cast(? as int))"
+    },
+    {
+      "name": "in_list",
+      "driver": "psycopg",
+      "statement": "SELECT users.id, users.email \nFROM users \nWHERE users.id IN (%(id_1_1)s::INTEGER, %(id_1_2)s::INTEGER, %(id_1_3)s::INTEGER)",
+      "id": "bf55189b3e7667a8",
+      "canonical_sql": "select users.id, users.email from users where users.id in (cast(? as int))"
+    },
+    {
+      "name": "interval_and_cast",
+      "driver": "hand",
+      "statement": "SELECT date_trunc('day', created_at), total::numeric(12, 2) FROM orders WHERE created_at > now() - interval '7 days'",
+      "id": "9b998464f6364d48",
+      "canonical_sql": "select date_trunc(?, created_at), cast(total as decimal(12, 2)) from orders where created_at > current_timestamp - interval ?"
+    },
+    {
+      "name": "join_order_limit",
+      "driver": "asyncpg",
+      "statement": "SELECT users.email, orders.total \nFROM users JOIN orders ON orders.user_id = users.id \nWHERE orders.status = $1::VARCHAR AND users.active IS true ORDER BY orders.total DESC NULLS LAST, users.id \n LIMIT $2::INTEGER OFFSET $3::INTEGER",
+      "id": "ea02f1e5fc20680a",
+      "canonical_sql": "select users.email, orders.total from users join orders on orders.user_id = users.id where orders.status = cast(? as varchar) and users.active is true order by orders.total desc nulls last, users.id limit cast(? as int) offset cast(? as int)"
+    },
+    {
+      "name": "join_order_limit",
+      "driver": "psycopg",
+      "statement": "SELECT users.email, orders.total \nFROM users JOIN orders ON orders.user_id = users.id \nWHERE orders.status = %(status_1)s::VARCHAR AND users.active IS true ORDER BY orders.total DESC NULLS LAST, users.id \n LIMIT %(param_1)s::INTEGER OFFSET %(param_2)s::INTEGER",
+      "id": "ea02f1e5fc20680a",
+      "canonical_sql": "select users.email, orders.total from users join orders on orders.user_id = users.id where orders.status = cast(? as varchar) and users.active is true order by orders.total desc nulls last, users.id limit cast(? as int) offset cast(? as int)"
+    },
+    {
+      "name": "json_path",
+      "driver": "asyncpg",
+      "statement": "SELECT orders.doc ->> $1::TEXT AS anon_1 \nFROM orders \nWHERE orders.doc @> $2::JSONB",
+      "id": "ba5ce67f736675cc",
+      "canonical_sql": "select orders.doc ->> cast(? as text) as anon_1 from orders where orders.doc @> cast(? as jsonb)"
+    },
+    {
+      "name": "json_path",
+      "driver": "psycopg",
+      "statement": "SELECT orders.doc ->> %(doc_1)s::TEXT AS anon_1 \nFROM orders \nWHERE orders.doc @> %(doc_2)s::JSONB",
+      "id": "ba5ce67f736675cc",
+      "canonical_sql": "select orders.doc ->> cast(? as text) as anon_1 from orders where orders.doc @> cast(? as jsonb)"
+    },
+    {
+      "name": "modulo",
+      "driver": "asyncpg",
+      "statement": "SELECT users.id % $1::INTEGER AS anon_1 \nFROM users",
+      "id": "048e97b7c3d6195f",
+      "canonical_sql": "select users.id % cast(? as int) as anon_1 from users"
+    },
+    {
+      "name": "modulo",
+      "driver": "psycopg",
+      "statement": "SELECT users.id %% %(id_1)s::INTEGER AS anon_1 \nFROM users",
+      "id": "048e97b7c3d6195f",
+      "canonical_sql": "select users.id % cast(? as int) as anon_1 from users"
+    },
+    {
+      "name": "multi_row_insert",
+      "driver": "asyncpg",
+      "statement": "INSERT INTO orders (id, user_id, status, total) VALUES ($1::BIGINT, $2::INTEGER, $3::VARCHAR, $4::NUMERIC(10, 2)), ($5::BIGINT, $6::INTEGER, $7::VARCHAR, $8::NUMERIC(10, 2))",
+      "id": "f27559208d31c311",
+      "canonical_sql": "insert into orders (id, user_id, status, total) values (cast(? as bigint), cast(? as int), cast(? as varchar), cast(? as decimal(10, 2)))"
+    },
+    {
+      "name": "multi_row_insert",
+      "driver": "psycopg",
+      "statement": "INSERT INTO orders (id, user_id, status, total) VALUES (%(id_m0)s::BIGINT, %(user_id_m0)s::INTEGER, %(status_m0)s::VARCHAR, %(total_m0)s), (%(id_m1)s::BIGINT, %(user_id_m1)s::INTEGER, %(status_m1)s::VARCHAR, %(total_m1)s)",
+      "id": "3c9e9e9eb2c8266b",
+      "canonical_sql": "insert into orders (id, user_id, status, total) values (cast(? as bigint), cast(? as int), cast(? as varchar), ?)"
+    },
+    {
+      "name": "numeric_and_null",
+      "driver": "asyncpg",
+      "statement": "SELECT orders.id \nFROM orders \nWHERE orders.total >= $1::NUMERIC(10, 2) AND orders.status IS NOT NULL",
+      "id": "3db64717bda7f4af",
+      "canonical_sql": "select orders.id from orders where orders.total >= cast(? as decimal(10, 2)) and orders.status is not null"
+    },
+    {
+      "name": "numeric_and_null",
+      "driver": "psycopg",
+      "statement": "SELECT orders.id \nFROM orders \nWHERE orders.total >= %(total_1)s AND orders.status IS NOT NULL",
+      "id": "f1e7cc879c081251",
+      "canonical_sql": "select orders.id from orders where orders.total >= ? and orders.status is not null"
+    },
+    {
+      "name": "quoted_identifiers",
+      "driver": "hand",
+      "statement": "SELECT \"UserId\", u.\"Naïve \"\"x\"\"\" FROM \"App\".\"Users\" u WHERE \"UserId\" = 7",
+      "id": "d98562f4fc8cb832",
+      "canonical_sql": "select \"UserId\", u.\"Naïve \"\"x\"\"\" from \"App\".\"Users\" as u where \"UserId\" = ?"
+    },
+    {
+      "name": "role_password",
+      "driver": "hand",
+      "statement": "ALTER ROLE app WITH PASSWORD 'hunter2-secret'",
+      "id": "3c51d08e51e939e9",
+      "canonical_sql": "alter role app with password ?"
+    },
+    {
+      "name": "set_value",
+      "driver": "hand",
+      "statement": "SET LOCAL app.tenant = 'acme'",
+      "id": "6089713ab2a71769",
+      "canonical_sql": "set local app.tenant = ?"
+    },
+    {
+      "name": "slice",
+      "driver": "hand",
+      "statement": "SELECT tags[1:3] FROM posts WHERE id = 1",
+      "id": "df0847f93c274fa8",
+      "canonical_sql": "select tags[?:?] from posts where id = ?"
+    },
+    {
+      "name": "slice_open",
+      "driver": "hand",
+      "statement": "SELECT tags[:n] FROM posts",
+      "id": "58db8c5782580763",
+      "canonical_sql": "select tags[: n] from posts"
+    },
+    {
+      "name": "union",
+      "driver": "hand",
+      "statement": "SELECT id FROM a WHERE x = 1 UNION ALL SELECT id FROM b WHERE y = 'z' ORDER BY id",
+      "id": "3caf1d0cadc4ab13",
+      "canonical_sql": "select id from a where x = ? union all select id from b where y = ? order by id"
+    },
+    {
+      "name": "unparseable",
+      "driver": "hand",
+      "statement": "SELECT FROM WHERE id = 5 AND",
+      "id": "628bbbd09bb5c8fd",
+      "canonical_sql": "select from where id = ? and"
+    },
+    {
+      "name": "update",
+      "driver": "asyncpg",
+      "statement": "UPDATE users SET email=$1::VARCHAR, active=$2::BOOLEAN WHERE users.id = $3::INTEGER",
+      "id": "e7eb1145ad4ed9e4",
+      "canonical_sql": "update users set email = cast(? as varchar), active = cast(? as boolean) where users.id = cast(? as int)"
+    },
+    {
+      "name": "update",
+      "driver": "psycopg",
+      "statement": "UPDATE users SET email=%(email)s::VARCHAR, active=%(active)s WHERE users.id = %(id_1)s::INTEGER",
+      "id": "8020b7e9cbda8e17",
+      "canonical_sql": "update users set email = cast(? as varchar), active = ? where users.id = cast(? as int)"
+    },
+    {
+      "name": "upsert",
+      "driver": "asyncpg",
+      "statement": "INSERT INTO users (id, email, active) VALUES ($1::INTEGER, $2::VARCHAR, $3::BOOLEAN) ON CONFLICT (id) DO UPDATE SET email = excluded.email RETURNING users.id",
+      "id": "443ae5802cd41e79",
+      "canonical_sql": "insert into users (id, email, active) values (cast(? as int), cast(? as varchar), cast(? as boolean)) on conflict(id) do update set email = excluded.email returning users.id"
+    },
+    {
+      "name": "upsert",
+      "driver": "psycopg",
+      "statement": "INSERT INTO users (id, email, active) VALUES (%(id)s::INTEGER, %(email)s::VARCHAR, %(active)s) ON CONFLICT (id) DO UPDATE SET email = excluded.email RETURNING users.id",
+      "id": "a8f68a47a50bed25",
+      "canonical_sql": "insert into users (id, email, active) values (cast(? as int), cast(? as varchar), ?) on conflict(id) do update set email = excluded.email returning users.id"
+    },
+    {
+      "name": "window",
+      "driver": "hand",
+      "statement": "SELECT id, row_number() OVER (PARTITION BY user_id ORDER BY id DESC) FROM orders",
+      "id": "22cdce5d0aad5d6b",
+      "canonical_sql": "select id, row_number() over (partition by user_id order by id desc) from orders"
+    }
+  ]
+}

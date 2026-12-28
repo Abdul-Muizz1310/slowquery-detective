@@ -5,13 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterator
+from importlib import import_module
 from typing import Any
 
 import pytest
 import sqlglot
 from sqlglot import exp
 
-import slowquery_detective.core.fingerprint as module
 from slowquery_detective.core.fingerprint import (
     FINGERPRINT_SCHEME,
     Fingerprint,
@@ -29,6 +29,9 @@ from tests.golden_statements import (
     multi_insert,
     statements,
 )
+
+# ``slowquery_detective.core.fingerprint`` is also the function's name on the package.
+module = import_module("slowquery_detective.core.fingerprint")
 
 
 @pytest.fixture(autouse=True)
@@ -158,7 +161,7 @@ def test_FP_14_whitespace_and_a_trailing_semicolon_do_not_change_the_id() -> Non
 def test_FP_15_is_forms_keep_their_keyword() -> None:
     text = canon("SELECT a FROM t WHERE b IS NULL AND c IS NOT NULL AND d IS TRUE AND e = true")
     assert "b is null" in text
-    assert "is null" in text.split("b is null")[1]  # `c is not null`, however sqlglot writes it
+    assert "c is not null" in text
     assert "d is true" in text
     assert text.endswith("e = ?")
 

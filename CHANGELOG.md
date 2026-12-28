@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Fingerprint scheme 2: every fingerprint id changes. A tokenizer removes the literals before sqlglot
+  reads a statement, lists collapse in the form SQLAlchemy emits for asyncpg and psycopg, quoted
+  identifiers keep their case, and a utility statement keeps its keywords and object names. The id is
+  the first 16 hex characters of a SHA-256 of the canonical text.
+- `slowquery_detective.core.fingerprint()` returns a `Fingerprint` instead of a tuple, and takes
+  `dialect` as a keyword that accepts `"postgres"` only.
+- EXPLAIN jobs exist only for reads the library parsed that take no row lock, so the parameters of a
+  slow write are never queued.
+- `sqlglot` is `>=30.34.0,<31`: 30.34.0 is the lowest version that gives the tested ids.
+
 ### Fixed
 
 - `LlmConfig.model_fast` defaults to `xingchen-agi/xing4.0-29b-a4b:free`: the previous default,

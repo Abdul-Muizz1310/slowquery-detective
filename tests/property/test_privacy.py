@@ -327,7 +327,7 @@ def test_PV_09_the_hook_path_logs_no_literal(
             engine.dispatch.before_cursor_execute(None, None, sql, (), context, False)
             if statement_failed:
                 failure = SimpleNamespace(execution_context=context, statement=sql, parameters=())
-                engine.dispatch.handle_error(failure)
+                engine.dialect.dispatch.handle_error(failure)
             else:
                 engine.dispatch.after_cursor_execute(None, None, sql, (), context, False)
     finally:

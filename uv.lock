@@ -1321,7 +1321,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.9" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
-    { name = "sqlglot", specifier = ">=30.13.0,<31" },
+    { name = "sqlglot", specifier = ">=30.34.0,<31" },
     { name = "starlette", marker = "extra == 'fastapi'", specifier = ">=0.41" },
 ]
 provides-extras = ["fastapi", "postgres"]

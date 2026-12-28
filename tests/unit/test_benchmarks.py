@@ -18,10 +18,10 @@ Enumerated cases:
 1. Every case has a unique name and a positive iteration count.
 2. ``build_cases()`` reports both a cold (uncached) and a cached fingerprint
    path, so the memoization win is visible instead of hiding the real cost.
-3. The cold fingerprint case does not touch the LRU cache at all (neither hit
-   nor miss), i.e. it measures a real sqlglot parse every call.
-4. The cached fingerprint case does register LRU hits, i.e. it measures the
-   memoized path it claims to measure.
+3. The cold fingerprint case neither reads nor fills a cache, i.e. it measures
+   a real sqlglot parse every call.
+4. The cached fingerprint case never reaches the tokenizer, i.e. it measures
+   the memoized path it claims to measure.
 5. The percentiles case measures a full 1024-sample window, never ``None``.
 6. The percentiles case is independent of how long the rest of the benchmark
    took: it still measures a full window when the wall clock has advanced far
@@ -49,9 +49,10 @@ from typing import Any
 
 import pytest
 
-import slowquery_detective.core.fingerprint as fp_module
 from slowquery_detective.buffer import Percentiles
 from slowquery_detective.core.fingerprint import fingerprint
+
+fp_module = importlib.import_module("slowquery_detective.core.fingerprint")
 
 _BENCH_PATH = Path(__file__).resolve().parents[2] / "benchmarks" / "bench_detective.py"
 
