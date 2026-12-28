@@ -34,6 +34,24 @@ Reproduce with:
 uv run python benchmarks/bench_detective.py
 ```
 
+## Measured 2026-12-28 (shortly before 0.3.0rc1)
+
+The five steps that run on the event loop have limits (spec 08, section 13.2), and `tests/slow/test_bounds.py` checks them
+in the nightly workflow. These medians are from
+[nightly run 52298701883](https://github.com/Abdul-Muizz1310/slowquery-detective/actions/runs/52298701883) on a GitHub-hosted
+`ubuntu-24.04` runner (AMD EPYC 7763, 4 logical CPUs), Python 3.12.16, sqlglot 30.38.0, SQLAlchemy 2.1.9, commit `9b12c82`.
+
+| Bound | Step | Runs | Median | Limit |
+|---|---|--:|--:|--:|
+| B1 | listener pair, warm cache, untagged | 10,000 | 3.45 µs | 10 µs |
+| B2 | cold fingerprint, asyncpg ORM select of 620 characters | 50 | 2.02 ms | 10 ms |
+| B3 | cold fingerprint at the caps, the slowest of 72 shapes | 5 each | 80.7 ms | 200 ms |
+| B4 | 500 new fingerprints, full in-memory store | 5 | 3.22 ms | 250 ms |
+| B5 | flush CPU on the loop at the recorder's bounds | 5 | 1.07 ms | 50 ms |
+
+The method and what the numbers leave out are in [`docs/site/concepts/performance.md`](../docs/site/concepts/performance.md).
+The sections below are the history of 0.2 and before, on another machine and with another tokenizer.
+
 ## Measured 2026-10-20 (0.2.0)
 
 Host: `Linux-7.0.0-38-generic-x86_64-with-glibc2.43`, AMD Ryzen 7 PRO 5850U
