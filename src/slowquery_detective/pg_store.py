@@ -14,6 +14,7 @@ constant pieces below.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import zlib
 from collections.abc import Sequence
@@ -52,6 +53,7 @@ from slowquery_detective.store import (
 )
 from slowquery_detective.store_url import normalise_store_url
 
+_Rows = list[dict[str, Any]]
 StoreState = Literal["starting", "ready", "unavailable", "schema_too_new"]
 
 # A row keeps the scheme and kind it was inserted with.
@@ -255,46 +257,8 @@ class PostgresStoreWriter(StoreWriter):
         self._writable()
         if batch.is_empty():
             return
-        fingerprints = [
-            {
-                "service": service,
-                "id": fid,
-                "sql": d.canonical_sql,
-                "kind": d.kind,
-                "first_seen": to_datetime(d.first_seen),
-                "last_seen": to_datetime(d.last_seen),
-                "calls": d.calls,
-                "total_ms": d.total_ms,
-                "max_ms": d.max_ms,
-                "p50": d.p50_ms,
-                "p95": d.p95_ms,
-                "p99": d.p99_ms,
-            }
-            for fid, d in sorted(batch.fingerprints.items())
-        ]
-        requests = [
-            {
-                "service": service,
-                "request_id": rid,
-                "fid": fid,
-                "calls": d.calls,
-                "total_ms": d.total_ms,
-                "max_ms": d.max_ms,
-                "first_seen": to_datetime(d.first_seen),
-                "last_seen": to_datetime(d.last_seen),
-            }
-            for (rid, fid), d in sorted(batch.requests.items())
-        ]
-        samples = [
-            {
-                "service": service,
-                "fid": s.fingerprint_id,
-                "request_id": s.request_id,
-                "duration_ms": s.duration_ms,
-                "sampled_at": to_datetime(s.sampled_at),
-            }
-            for s in batch.samples
-        ]
+        # Up to 20,000 rows of parameters: CPU work, so not on the host's loop (H3).
+        fingerprints, requests, samples = await asyncio.to_thread(_batch_rows, service, batch)
         async with self.engine.begin() as conn:
             if fingerprints:
                 await conn.execute(_UPSERT_FINGERPRINT, fingerprints)
@@ -456,6 +420,51 @@ async def _lock_advice(conn: AsyncConnection, service: str, fingerprint_id: str)
     """
     key = zlib.crc32(f"{service}/{fingerprint_id}".encode()) - 2**31  # a signed int4
     await conn.execute(_LOCK_ADVICE, {"key": key})
+
+
+def _batch_rows(service: str, batch: Batch) -> tuple[_Rows, _Rows, _Rows]:
+    """The parameters of the three upserts, in key order so that writers never deadlock."""
+    fingerprints = [
+        {
+            "service": service,
+            "id": fid,
+            "sql": d.canonical_sql,
+            "kind": d.kind,
+            "first_seen": to_datetime(d.first_seen),
+            "last_seen": to_datetime(d.last_seen),
+            "calls": d.calls,
+            "total_ms": d.total_ms,
+            "max_ms": d.max_ms,
+            "p50": d.p50_ms,
+            "p95": d.p95_ms,
+            "p99": d.p99_ms,
+        }
+        for fid, d in sorted(batch.fingerprints.items())
+    ]
+    requests = [
+        {
+            "service": service,
+            "request_id": rid,
+            "fid": fid,
+            "calls": d.calls,
+            "total_ms": d.total_ms,
+            "max_ms": d.max_ms,
+            "first_seen": to_datetime(d.first_seen),
+            "last_seen": to_datetime(d.last_seen),
+        }
+        for (rid, fid), d in sorted(batch.requests.items())
+    ]
+    samples = [
+        {
+            "service": service,
+            "fid": s.fingerprint_id,
+            "request_id": s.request_id,
+            "duration_ms": s.duration_ms,
+            "sampled_at": to_datetime(s.sampled_at),
+        }
+        for s in batch.samples
+    ]
+    return fingerprints, requests, samples
 
 
 def _suggestion_rows(

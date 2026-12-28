@@ -233,6 +233,10 @@ def _key(suggestion: SuggestionV1) -> SuggestionKey:
     return suggestion.rule_name, suggestion.sql or ""
 
 
+FingerprintKey = tuple[str, str]
+"""``(service, fingerprint_id)``."""
+
+
 class InMemoryStoreWriter(StoreWriter):
     """Process-local store: bounded, swept, never shared between processes."""
 
@@ -250,10 +254,11 @@ class InMemoryStoreWriter(StoreWriter):
         self._max_fingerprints = max_fingerprints
         self._max_samples = max_samples_per_fingerprint
         self._max_request_rows = max_request_rows
-        self._fps: dict[tuple[str, str], _Fingerprint] = {}
+        self._fps: OrderedDict[FingerprintKey, _Fingerprint] = OrderedDict()  # by last write
         self._reqs: OrderedDict[tuple[str, str, str], _Traffic] = OrderedDict()
-        self._samples: dict[tuple[str, str], deque[SampleV1]] = {}
-        self._advice: dict[tuple[str, str], _Advice] = {}
+        self._requests_of: dict[FingerprintKey, set[str]] = {}  # the request ids in _reqs
+        self._samples: dict[FingerprintKey, deque[SampleV1]] = {}
+        self._advice: OrderedDict[FingerprintKey, _Advice] = OrderedDict()
 
     async def start(self) -> None:
         return None
@@ -269,35 +274,37 @@ class InMemoryStoreWriter(StoreWriter):
     async def write_batch(self, service: str, batch: Batch) -> None:
         for fid, delta in batch.fingerprints.items():
             new = (delta.p50_ms, delta.p95_ms, delta.p99_ms)
-            fp = self._fps.get((service, fid))
+            key = (service, fid)
+            fp = self._fps.get(key)
             if fp is None:
-                self._fps[(service, fid)] = _Fingerprint(
+                self._fps[key] = _Fingerprint(
                     delta.canonical_sql, delta.kind, _Traffic.of(delta), new
                 )
+                if len(self._fps) > self._max_fingerprints:
+                    self._evict_fingerprint()
                 continue
+            self._fps.move_to_end(key)
             fp.traffic.add(delta)
             if delta.p50_ms is not None:
                 fp.percentiles = new
-        while len(self._fps) > self._max_fingerprints:
-            self._evict_least_recently_seen()
         for (rid, fid), rdelta in batch.requests.items():
             if (service, fid) not in self._fps:
                 continue  # its fingerprint was just evicted
-            key = (service, rid, fid)
-            row = self._reqs.get(key)
+            request = (service, rid, fid)
+            row = self._reqs.get(request)
             if row is None:
-                self._reqs[key] = _Traffic.of(rdelta)
-                while len(self._reqs) > self._max_request_rows:
-                    self._reqs.popitem(last=False)
+                self._reqs[request] = _Traffic.of(rdelta)
+                self._requests_of.setdefault((service, fid), set()).add(rid)
+                if len(self._reqs) > self._max_request_rows:
+                    self._drop_request(next(iter(self._reqs)))
             else:
                 row.add(rdelta)
-                self._reqs.move_to_end(key)
+                self._reqs.move_to_end(request)
         for sample in batch.samples:
-            if (service, sample.fingerprint_id) not in self._fps:
+            key = (service, sample.fingerprint_id)
+            if key not in self._fps:
                 continue
-            bucket = self._samples.setdefault(
-                (service, sample.fingerprint_id), deque(maxlen=self._max_samples)
-            )
+            bucket = self._samples.setdefault(key, deque(maxlen=self._max_samples))
             bucket.append(
                 SampleV1(
                     duration_ms=sample.duration_ms,
@@ -306,18 +313,31 @@ class InMemoryStoreWriter(StoreWriter):
                 )
             )
 
-    def _evict_least_recently_seen(self) -> None:
-        key = min(self._fps, key=lambda k: self._fps[k].traffic.last_seen)
-        self._forget(key)
+    def _drop_request(self, request: tuple[str, str, str]) -> None:
+        service, rid, fid = request
+        del self._reqs[request]
+        requests = self._requests_of[(service, fid)]
+        requests.remove(rid)
+        if not requests:
+            del self._requests_of[(service, fid)]
 
-    def _forget(self, key: tuple[str, str]) -> None:
-        """Drop a fingerprint and everything that hangs off it."""
-        service, fid = key
-        del self._fps[key]
+    def _evict_fingerprint(self) -> None:
+        """Drop the fingerprint written longest ago, and everything that hangs off it."""
+        key, _ = self._fps.popitem(last=False)
         self._samples.pop(key, None)
         self._advice.pop(key, None)
-        for request in [k for k in self._reqs if k[0] == service and k[2] == fid]:
-            del self._reqs[request]
+        service, fid = key
+        for rid in self._requests_of.pop(key, ()):
+            del self._reqs[(service, rid, fid)]
+
+    def _advice_for(self, service: str, fingerprint_id: str) -> _Advice:
+        """The fingerprint's advice, bounded too: a plan can outlive its fingerprint here."""
+        key = (service, fingerprint_id)
+        advice = self._advice.setdefault(key, _Advice())
+        self._advice.move_to_end(key)
+        if len(self._advice) > self._max_fingerprints:
+            self._advice.popitem(last=False)
+        return advice
 
     async def upsert_plan(
         self,
@@ -327,7 +347,7 @@ class InMemoryStoreWriter(StoreWriter):
         est_total_cost: float | None,
         captured_at: datetime,
     ) -> None:
-        advice = self._advice.setdefault((service, fingerprint_id), _Advice())
+        advice = self._advice_for(service, fingerprint_id)
         if advice.plan is None or advice.plan.captured_at <= captured_at:
             advice.plan = PlanV1(
                 plan_json=plan_json, est_total_cost=est_total_cost, captured_at=captured_at
@@ -340,7 +360,7 @@ class InMemoryStoreWriter(StoreWriter):
         findings: Sequence[Finding],
         confirmed_at: datetime,
     ) -> None:
-        advice = self._advice.setdefault((service, fingerprint_id), _Advice())
+        advice = self._advice_for(service, fingerprint_id)
         old = advice.suggestions
         advice.suggestions = {k: s for k, s in old.items() if s.origin == "traffic"}
         for finding in findings:
@@ -359,7 +379,7 @@ class InMemoryStoreWriter(StoreWriter):
         findings: Sequence[Finding],
         confirmed_at: datetime,
     ) -> None:
-        suggestions = self._advice.setdefault((service, fingerprint_id), _Advice()).suggestions
+        suggestions = self._advice_for(service, fingerprint_id).suggestions
         for finding in findings:
             new = suggestion_v1(
                 finding, origin="traffic", first_seen=confirmed_at, last_confirmed_at=confirmed_at
@@ -383,12 +403,11 @@ class InMemoryStoreWriter(StoreWriter):
         for request in [
             k for k, row in self._reqs.items() if k[0] == service and row.last_seen < cutoff
         ]:
-            del self._reqs[request]
+            self._drop_request(request)
         for key, bucket in self._samples.items():
             if key[0] == service:
-                kept = [s for s in bucket if s.sampled_at >= cutoff]
-                bucket.clear()
-                bucket.extend(kept)
+                while bucket and bucket[0].sampled_at < cutoff:  # they came in time order
+                    bucket.popleft()
         for key, advice in self._advice.items():
             if key[0] == service:
                 advice.suggestions = {

@@ -26,6 +26,7 @@ from sqlalchemy import event
 from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.core.fingerprint import Fingerprint
 from slowquery_detective.core.fingerprint import fingerprint as _fingerprint
+from slowquery_detective.logs import RateLimitedLog
 from slowquery_detective.tagging import current_request_id
 
 _LOG = logging.getLogger("slowquery_detective.hooks")
@@ -105,19 +106,22 @@ def attach(
         return
 
     rng = random.Random(id(sync_engine))
+    log = RateLimitedLog(_LOG)
 
     def _before(
         conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
     ) -> None:
         if context is None:
             return
-        sampled_out = (
-            sample_rate < 1.0 and current_request_id() is None and rng.random() >= sample_rate
-        )
         try:
+            sampled_out = (
+                sample_rate < 1.0 and current_request_id() is None and rng.random() >= sample_rate
+            )
             setattr(context, _START_ATTR, None if sampled_out else time.perf_counter())
         except AttributeError:
             _LOG.debug("slowquery.hooks.context_not_writable")
+        except Exception:
+            log.error("slowquery.hooks.before_failed", exc_info=True)
 
     def _record(statement: str, parameters: Any, executemany: bool, start: float) -> None:
         if _is_explain(statement):
@@ -127,12 +131,12 @@ def attach(
             fp = _fingerprint(statement)
         except Exception as exc:
             # The class only: a parser message can quote the statement.
-            _LOG.debug("slowquery.hooks.fingerprint_skipped error=%s", type(exc).__name__)
+            log.error("slowquery.hooks.fingerprint_failed", extra={"error": type(exc).__name__})
             return
         try:
             buffer.record(fp.id, duration_ms)
         except Exception:
-            _LOG.error("slowquery.hooks.record_failed", exc_info=True)
+            log.error("slowquery.hooks.record_failed", exc_info=True)
             return
         if on_record is None:
             return
@@ -148,14 +152,17 @@ def attach(
                 )
             )
         except Exception:
-            _LOG.debug("slowquery.hooks.on_record_failed", exc_info=True)
+            log.error("slowquery.hooks.on_record_failed", exc_info=True)
 
     def _after(
         conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
     ) -> None:
-        start = _take_start(context)
-        if start is not None:
-            _record(statement, parameters, executemany, start)
+        try:
+            start = _take_start(context)
+            if start is not None:
+                _record(statement, parameters, executemany, start)
+        except Exception:
+            log.error("slowquery.hooks.after_failed", exc_info=True)
 
     def _on_error(exception_context: Any) -> None:
         """Record a statement that raised; the error still reaches the caller.
@@ -163,17 +170,20 @@ def attach(
         ``handle_error`` receives an ``ExceptionContext``; its
         ``execution_context`` is the same object ``_before`` stamped.
         """
-        context = getattr(exception_context, "execution_context", None)
-        start = _take_start(context)
-        statement = getattr(exception_context, "statement", None)
-        if start is None or statement is None:
-            return
-        _record(
-            statement,
-            getattr(exception_context, "parameters", None),
-            bool(getattr(context, "executemany", False)),
-            start,
-        )
+        try:
+            context = getattr(exception_context, "execution_context", None)
+            start = _take_start(context)
+            statement = getattr(exception_context, "statement", None)
+            if start is None or statement is None:
+                return
+            _record(
+                statement,
+                getattr(exception_context, "parameters", None),
+                bool(getattr(context, "executemany", False)),
+                start,
+            )
+        except Exception:
+            log.error("slowquery.hooks.on_error_failed", exc_info=True)
 
     event.listen(sync_engine, "before_cursor_execute", _before)
     event.listen(sync_engine, "after_cursor_execute", _after)

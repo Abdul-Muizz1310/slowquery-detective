@@ -14,12 +14,17 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import logging
 import re
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, Final
 
+from slowquery_detective.logs import RateLimitedLog
+
 if TYPE_CHECKING:  # starlette ships with the [fastapi] extra; the hooks need only the var
     from starlette.types import ASGIApp, Receive, Scope, Send
+
+_LOG = logging.getLogger("slowquery_detective.tagging")
 
 REQUEST_ID_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 _REQUEST_ID_RE: Final = re.compile(REQUEST_ID_PATTERN)
@@ -133,6 +138,7 @@ class RequestIdMiddleware:
     def __init__(self, app: ASGIApp, exclude_prefix: str | None = None) -> None:
         self.app = app
         self._exclude = exclude_prefix
+        self._log = RateLimitedLog(_LOG)
 
     def _excluded(self, scope: Scope) -> bool:
         if self._exclude is None:
@@ -144,7 +150,12 @@ class RequestIdMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        rid = None if self._excluded(scope) else _header_request_id(scope)
+        rid = None
+        try:
+            if not self._excluded(scope):
+                rid = _header_request_id(scope)
+        except Exception as exc:  # the request goes on, untagged; the header is not logged
+            self._log.error("slowquery.tagging.failed", extra={"error": type(exc).__name__})
         token = _REQUEST_ID.set(rid)
         try:
             await self.app(scope, receive, send)

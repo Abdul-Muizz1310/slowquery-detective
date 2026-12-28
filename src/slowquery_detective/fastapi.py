@@ -32,7 +32,7 @@ import math
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Annotated, Any, Final
+from typing import Annotated, Any, Final, TypeVar
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
@@ -56,13 +56,14 @@ from slowquery_detective.llm_explainer import LlmConfig
 from slowquery_detective.llm_explainer import explain as llm_explain
 from slowquery_detective.pg_store import PostgresStoreWriter
 from slowquery_detective.recorder import Recorder
-from slowquery_detective.runtime import Runtime
+from slowquery_detective.runtime import Runtime, StoreUnavailableError
 from slowquery_detective.store import InMemoryStoreWriter, ListQuery, StoreWriter
 from slowquery_detective.tagging import REQUEST_ID_PATTERN, RequestIdMiddleware
 
 _LOG = logging.getLogger("slowquery_detective.fastapi")
 
 Authorize = Callable[[Request], Awaitable[bool]]
+_T = TypeVar("_T")
 
 _FINGERPRINT_ID: Final = re.compile(r"[0-9a-f]{16}")
 MAX_REQUEST_STATEMENTS: Final = 500
@@ -87,10 +88,11 @@ def build_router(runtime: Runtime, authorize: Authorize | None) -> APIRouter:
         if verdict is not True:
             raise HTTPException(status_code=403, detail="forbidden")
 
-    async def _ready_store() -> None:
-        await runtime.flush()
-        if not await runtime.ensure_ready():
-            raise HTTPException(status_code=503, detail="slowquery store unavailable")
+    async def _read(call: Callable[[StoreWriter], Awaitable[_T]]) -> _T:
+        try:
+            return await runtime.read(call)
+        except StoreUnavailableError:
+            raise HTTPException(status_code=503, detail="slowquery store unavailable") from None
 
     router = APIRouter(dependencies=[Depends(_authorized)], include_in_schema=False)
 
@@ -100,14 +102,13 @@ def build_router(runtime: Runtime, authorize: Authorize | None) -> APIRouter:
         since: Annotated[AwareDatetime | None, Query()] = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 50,
     ) -> list[QueryRow]:
-        await _ready_store()
+        service = runtime.service
         if request_id is None:
-            page = await runtime.store.list_queries(
-                runtime.service, ListQuery(since=since, limit=limit)
-            )
+            query = ListQuery(since=since, limit=limit)
+            page = await _read(lambda store: store.list_queries(service, query))
             return [legacy_row(row) for row in page.items]
-        view = await runtime.store.request_view(
-            runtime.service, request_id, limit=MAX_REQUEST_STATEMENTS
+        view = await _read(
+            lambda store: store.request_view(service, request_id, limit=MAX_REQUEST_STATEMENTS)
         )
         rows = [
             legacy_request_row(s) for s in view.statements if since is None or s.last_seen >= since
@@ -118,8 +119,7 @@ def build_router(runtime: Runtime, authorize: Authorize | None) -> APIRouter:
     async def query_detail(fingerprint_id: str) -> QueryDetail:
         if _FINGERPRINT_ID.fullmatch(fingerprint_id) is None:
             raise HTTPException(status_code=404, detail="not found")
-        await _ready_store()
-        detail = await runtime.store.get_query(runtime.service, fingerprint_id)
+        detail = await _read(lambda store: store.get_query(runtime.service, fingerprint_id))
         if detail is None:
             raise HTTPException(status_code=404, detail="not found")
         return legacy_detail(detail.query, detail.plan, detail.recent_samples)
