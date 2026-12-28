@@ -13,6 +13,7 @@ import subprocess
 from collections.abc import AsyncIterator, Iterator
 from contextlib import nullcontext
 from datetime import UTC, datetime
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -173,11 +174,11 @@ async def test_SH_11_the_fields_and_the_real_row_counts(
 
 async def test_SH_11_the_types_are_those_postgres_resolves(direct: asyncpg.Connection) -> None:
     for case in CASES:
-        await direct.prepare(case.sql, name=case.id)
+        statement = await direct.prepare(case.sql, name=case.id)
         types = await direct.fetchval(
             "SELECT parameter_types::text[] FROM pg_prepared_statements WHERE name = $1", case.id
         )
-        assert types == [pg_type for pg_type, _ in case.parameters], case.id
+        assert types == [pg_type for pg_type, _ in case.parameters], statement.get_name()
 
 
 def test_SH_05_no_parameter_value_in_what_the_library_made(
@@ -364,6 +365,15 @@ def test_P_21_a_recorded_result_that_the_wheel_does_not_give(
 def test_P_31_the_wheel_names_its_version(browser: Path, envelope: dict[str, Any]) -> None:
     with pytest.raises(BundleError, match="P-31"):
         showcase.check_replay(browser, envelope | {"version": "9.9.9"}, PINS)
+
+
+def test_P_09_the_lab_refuses_a_library_that_is_not_the_wheel() -> None:
+    """This process imports the checkout, whatever version it has."""
+    version = metadata.version("slowquery-detective")
+    with pytest.raises(BundleError, match="P-09: the lab did not import the installed wheel"):
+        lab_run.check_library(version)
+    with pytest.raises(BundleError, match="P-09: the lab has another version"):
+        lab_run.check_library("9.9.9")
 
 
 def test_the_time_of_the_findings() -> None:

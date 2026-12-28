@@ -443,6 +443,9 @@ LAB_LABEL: Final = (
     "Synthetic lab data. Timings are client wall time on a CI runner against a local container, "
     "not production latency."
 )
+RUN_URL_RE: Final = re.compile(
+    rf"https://github\.com/{re.escape(REPOSITORIES[PACKAGE])}/actions/runs/[0-9]+"
+)
 REQUEST_LABEL: Final = "lab-request-0001"
 STATISTIC: Final = "median and p95 of client wall time"
 MANDATORY_CASES: Final = (
@@ -626,9 +629,7 @@ _TOP: Final = {
     "tag": _ANY_TEXT,
     "repository": _Text(re.escape(REPOSITORIES[PACKAGE])),
     "commit": _Text(COMMIT_RE.pattern),
-    "ci_run_url": _Text(
-        rf"https://github\.com/{re.escape(REPOSITORIES[PACKAGE])}/actions/runs/[0-9]+"
-    ),
+    "ci_run_url": _Text(RUN_URL_RE.pattern),
     "built_at": _ANY_TEXT,
     "tools": {"python": _TEXT, "uv": _TEXT},
     "engines": {

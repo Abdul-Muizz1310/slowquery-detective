@@ -123,6 +123,11 @@ mypy_path = "src:scripts"
 module = ["tests.*"]
 ignore_errors = true
 
+[[tool.mypy.overrides]]
+# It ships no types. Only the release scripts import it by name.
+module = ["asyncpg.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # The release scripts import each other by name, as `python scripts/<name>.py` does.

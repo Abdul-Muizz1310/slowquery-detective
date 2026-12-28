@@ -55,12 +55,12 @@ SELECT o.id, o.total_cents FROM lab.customers c JOIN lab.orders o ON o.customer_
 ```
 
 ```text
-Gather  cost 9092
-  Hash Join  cost 7842
+Gather  cost 8890
+  Hash Join  cost 7840
     Hash Cond: (o.customer_id = c.id)
     Seq Scan on lab.orders o  cost 6250
     Hash
-      Seq Scan on lab.customers c  cost 1042, rows 250
+      Seq Scan on lab.customers c  cost 1042, rows 50
         Filter: (c.country = ?::text)
 ```
 
