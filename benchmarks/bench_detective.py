@@ -64,7 +64,7 @@ from slowquery_detective.hooks import attach
 from slowquery_detective.recorder import Batch, FingerprintDelta, Recorder, RequestDelta
 from slowquery_detective.runtime import Runtime
 from slowquery_detective.store import InMemoryStoreWriter
-from slowquery_detective.tagging import _REQUEST_ID
+from slowquery_detective.tagging import request_scope
 
 # What SQLAlchemy's asyncpg dialect sends for ``select(Order).where(...)``: 620 characters.
 _ORM_COLUMNS = [
@@ -226,11 +226,8 @@ LISTENER_RUNTIME, _LISTENER_PAIR = _listener_runtime()
 
 
 def _tagged_pair() -> None:
-    token = _REQUEST_ID.set("req-1")  # set/reset included: an upper bound
-    try:
+    with request_scope("req-1"):  # entering and leaving it included: an upper bound
         _LISTENER_PAIR()
-    finally:
-        _REQUEST_ID.reset(token)
 
 
 def build_cases() -> list[BenchCase]:

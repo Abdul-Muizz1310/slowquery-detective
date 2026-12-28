@@ -29,6 +29,7 @@ from slowquery_detective.core.sqltext import StatementKind
 MAX_FINGERPRINTS: Final = 10_000
 MAX_REQUESTS: Final = 10_000
 MAX_SAMPLES: Final = 1_000
+MAX_REQUEST_IDS: Final = 256
 
 RequestKey = tuple[str, str]
 """``(request_id, fingerprint_id)``."""
@@ -190,21 +191,28 @@ class Recorder:
         max_fingerprints: int = MAX_FINGERPRINTS,
         max_requests: int = MAX_REQUESTS,
         max_samples: int = MAX_SAMPLES,
+        max_request_ids: int = MAX_REQUEST_IDS,
     ) -> None:
         if not threshold_ms > 0:
             raise ValueError("threshold_ms must be > 0")
-        if min(max_fingerprints, max_requests, max_samples) <= 0:
+        if min(max_fingerprints, max_requests, max_samples, max_request_ids) <= 0:
             raise ValueError("bounds must be > 0")
         self.threshold_ms = float(threshold_ms)
         self._clock = clock
         self._max_fingerprints = max_fingerprints
         self._max_requests = max_requests
         self._max_samples = max_samples
+        self._max_request_ids = max_request_ids
+        # Since the process started: statements under an id that is not trusted, and statements
+        # whose trusted id came after the flush window had taken all the ids it may.
+        self.untrusted_statements = 0
+        self.dropped_request_ids = 0
         self._lock = threading.Lock()
         # Mutable accumulators: [calls, total, max, first, last] (+ sql and kind for fps).
         self._fps: dict[str, list[float]] = {}
         self._text: dict[str, tuple[str, StatementKind]] = {}
         self._reqs: dict[RequestKey, list[float]] = {}
+        self._ids: set[str] = set()
         self._samples: list[SlowSample] = []
         self._dropped = 0
 
@@ -215,8 +223,14 @@ class Recorder:
         duration_ms: float,
         request_id: str | None,
         kind: StatementKind,
+        *,
+        untrusted: bool = False,
     ) -> None:
-        """Record one statement. Never raises for bad input; counts it as dropped."""
+        """Record one statement. Never raises for bad input; counts it as dropped.
+
+        ``request_id`` is a trusted id or ``None``; ``untrusted`` says that it ran
+        under an id that did not count.
+        """
         now = self._clock()
         with self._lock:
             if not (math.isfinite(duration_ms) and duration_ms >= 0):
@@ -236,6 +250,15 @@ class Recorder:
                     fp[2] = duration_ms
                 fp[4] = now
 
+            if untrusted:
+                self.untrusted_statements += 1
+            if request_id is not None and request_id not in self._ids:
+                if len(self._ids) < self._max_request_ids:
+                    self._ids.add(request_id)
+                else:
+                    self.dropped_request_ids += 1
+                    self._dropped += 1
+                    request_id = None
             if request_id is not None:
                 key = (request_id, fingerprint_id)
                 req = self._reqs.get(key)
@@ -261,7 +284,7 @@ class Recorder:
         """Take everything recorded so far in constant time, leaving the recorder empty."""
         with self._lock:
             taken = Taken(self._fps, self._text, self._reqs, self._samples, self._dropped)
-            self._fps, self._text, self._reqs = {}, {}, {}
+            self._fps, self._text, self._reqs, self._ids = {}, {}, {}, set()
             self._samples, self._dropped = [], 0
         return taken
 

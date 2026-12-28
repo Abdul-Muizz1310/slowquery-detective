@@ -24,8 +24,13 @@ from dataclasses import replace
 from typing import Final, TypeVar
 
 from slowquery_detective.buffer import RingBuffer
+from slowquery_detective.core.catalog import CatalogFacts
 from slowquery_detective.core.fingerprint import is_explainable
-from slowquery_detective.explain import ExplainJob, ExplainWorker
+from slowquery_detective.core.rules import run_rules
+from slowquery_detective.core.rules.base import Rule, RuleContext, RuleSettings
+from slowquery_detective.core.rules.n_plus_one import is_n_plus_one
+from slowquery_detective.core.verdict import Finding, Verdict
+from slowquery_detective.explain import ExplainJob, ExplainWorker, log_rule_failures
 from slowquery_detective.hooks import Observation
 from slowquery_detective.logs import Backoff, OutageLog, RateLimitedLog
 from slowquery_detective.recorder import (
@@ -36,7 +41,7 @@ from slowquery_detective.recorder import (
     merge_batches,
     with_percentiles,
 )
-from slowquery_detective.store import StoreWriter, to_datetime
+from slowquery_detective.store import RequestViewData, StoreWriter, to_datetime
 from slowquery_detective.tagging import spawn_untagged
 
 _LOG = logging.getLogger("slowquery_detective.runtime")
@@ -65,6 +70,8 @@ class Runtime:
         buffer: RingBuffer,
         worker: ExplainWorker,
         retention_s: int,
+        rules: Sequence[Rule] = (),
+        rule_settings: RuleSettings | None = None,
         clock: Callable[[], float] = time.time,
         now: Callable[[], float] = time.monotonic,
         flush_interval_s: float = FLUSH_INTERVAL_S,
@@ -78,6 +85,8 @@ class Runtime:
         self.buffer = buffer
         self.worker = worker
         self._retention_s = retention_s
+        self._rules = tuple(rules)
+        self._rule_settings = rule_settings or RuleSettings()
         self._clock = clock
         self._now = now
         self._log = RateLimitedLog(_LOG, now=now)
@@ -89,6 +98,7 @@ class Runtime:
         self._on_stop = on_stop
         self._taken: list[Taken] = []  # not in _pending yet
         self._pending: Batch = EMPTY_BATCH
+        self._findings: dict[str, tuple[Finding, ...]] = {}  # traffic advice not in the store yet
         self._flush_lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
         self._ready = False
@@ -105,7 +115,14 @@ class Runtime:
     def observe(self, obs: Observation) -> None:
         try:
             fp = obs.fingerprint
-            self.recorder.observe(fp.id, fp.canonical_sql, obs.duration_ms, obs.request_id, fp.kind)
+            self.recorder.observe(
+                fp.id,
+                fp.canonical_sql,
+                obs.duration_ms,
+                obs.request_id,
+                fp.kind,
+                untrusted=obs.untrusted,
+            )
             if obs.duration_ms < self.recorder.threshold_ms or not self.worker.enabled:
                 return
             if not is_explainable(fp):
@@ -203,18 +220,75 @@ class Runtime:
             self._log.error("slowquery.runtime.read_failed", exc_info=True)
             raise StoreUnavailableError from exc
 
+    async def request_view(self, request_id: str, *, limit: int) -> RequestViewData:
+        """What one request ran. The marks count the whole request, not one flush of it.
+
+        Raises:
+            StoreUnavailableError: as :meth:`read`.
+        """
+        view = await self.read(
+            lambda store: store.request_view(self.service, request_id, limit=limit)
+        )
+        least = self._rule_settings.n_plus_one_min_calls
+        return replace(
+            view,
+            statements=tuple(
+                s.model_copy(update={"n_plus_one": is_n_plus_one(s.kind, s.calls, least)})
+                for s in view.statements
+            ),
+        )
+
     # -- flushing -------------------------------------------------------------
 
-    def _prepare(self, pending: Batch, taken: Sequence[Taken], now: float) -> Batch:
-        """Build, merge and rank what was recorded. CPU work, called in a thread (H3)."""
+    def _advise(self, batch: Batch) -> dict[str, tuple[Finding, ...]]:
+        """Run the rules on each statement that one request repeated in this batch."""
+        most: dict[str, int] = {}
+        for (_, fingerprint_id), row in batch.requests.items():
+            most[fingerprint_id] = max(row.calls, most.get(fingerprint_id, 0))
+        found = {}
+        for fingerprint_id, calls in most.items():
+            delta = batch.fingerprints.get(fingerprint_id)
+            if delta is None or calls < self._rule_settings.n_plus_one_min_calls:
+                continue
+            result = run_rules(
+                RuleContext(
+                    fingerprint_id=fingerprint_id,
+                    canonical_sql=delta.canonical_sql,
+                    kind=delta.kind,
+                    query=None,
+                    plan=None,
+                    catalog=CatalogFacts(),
+                    request_calls=calls,
+                    settings=self._rule_settings,
+                ),
+                self._rules,
+            )
+            log_rule_failures(self._log, result)
+            # No plan, so nothing to verify an index against: only other advice stays.
+            findings = tuple(
+                Finding(suggestion, Verdict(status="not_applicable"))
+                for suggestion in result.suggestions
+                if suggestion.index is None
+            )
+            if findings:
+                found[fingerprint_id] = findings
+        return found
+
+    def _prepare(
+        self, pending: Batch, taken: Sequence[Taken], now: float
+    ) -> tuple[Batch, dict[str, tuple[Finding, ...]]]:
+        """Build, rank and merge what was recorded. CPU work, called in a thread (H3)."""
 
         def lookup(fingerprint_id: str) -> tuple[float, float, float] | None:
             p = self.buffer.percentiles(fingerprint_id, now)
             return None if p is None else (p.p50_ms, p.p95_ms, p.p99_ms)
 
+        findings: dict[str, tuple[Finding, ...]] = {}
         for part in taken:
-            pending = merge_batches(pending, with_percentiles(part.batch(), lookup))
-        return pending
+            batch = part.batch()
+            findings |= self._advise(batch)
+            pending = merge_batches(pending, with_percentiles(batch, lookup))
+        return pending, findings
 
     async def flush(self) -> None:
         """Write what the recorder holds. Touches the store only if there is data."""
@@ -226,10 +300,13 @@ class Runtime:
             if not taken.is_empty():
                 self._taken.append(taken)
             if self._taken:
-                self._pending = await asyncio.to_thread(
+                self._pending, findings = await asyncio.to_thread(
                     self._prepare, self._pending, tuple(self._taken), now
                 )
                 self._taken.clear()
+                for fingerprint_id, found in findings.items():
+                    if fingerprint_id in self._pending.fingerprints:  # so it has the same bound
+                        self._findings[fingerprint_id] = found
             if self._pending.dropped:
                 self._log.warning(
                     "slowquery.runtime.dropped",
@@ -246,11 +323,23 @@ class Runtime:
                 return
             self._pending = EMPTY_BATCH
             self._outage.recovered()
+            await self._write_findings()
             if (
                 self._last_sweep is None
                 or self._clock() - self._last_sweep >= self._sweep_interval_s
             ):
                 await self._sweep()
+
+    async def _write_findings(self) -> None:
+        findings, self._findings = self._findings, {}
+        confirmed_at = to_datetime(self._clock())
+        try:
+            for fingerprint_id, found in findings.items():
+                await self.store.upsert_traffic_suggestions(
+                    self.service, fingerprint_id, found, confirmed_at
+                )
+        except Exception:  # not kept: the next request that repeats the statement finds it again
+            self._log.error("slowquery.runtime.store_traffic_suggestions_failed", exc_info=True)
 
     async def _sweep(self) -> None:
         now = self._clock()

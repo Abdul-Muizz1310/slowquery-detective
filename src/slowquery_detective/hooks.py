@@ -9,8 +9,8 @@ and logged — a crash inside the hook must never poison the host request.
 The start time of a statement is an attribute of its SQLAlchemy
 ``ExecutionContext`` (one per execution), not of the cursor: asyncpg's adapted
 cursor has no ``.info`` (spec 07 case 19, upstreamed from
-slowquery-demo-backend's shim 3). A statement run on behalf of a tagged
-request is always recorded; ``sample_rate`` applies to untagged statements.
+slowquery-demo-backend's shim 3). A statement of a trusted request is always
+recorded; ``sample_rate`` applies to every other statement.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.core.fingerprint import Fingerprint
 from slowquery_detective.core.fingerprint import fingerprint as _fingerprint
 from slowquery_detective.logs import RateLimitedLog
-from slowquery_detective.tagging import current_request_id
+from slowquery_detective.tagging import current_tag
 
 _LOG = logging.getLogger("slowquery_detective.hooks")
 
@@ -53,7 +53,8 @@ class Observation(NamedTuple):
     statement: str
     parameters: Any
     executemany: bool
-    request_id: str | None
+    request_id: str | None  # a trusted id only
+    untrusted: bool = False  # it ran under an id that is not trusted
 
 
 OnRecord = Callable[[Observation], None]
@@ -88,7 +89,8 @@ def attach(
     Args:
         engine: A SQLAlchemy ``Engine`` or ``AsyncEngine``.
         buffer: The :class:`RingBuffer` to record samples into.
-        sample_rate: Fraction of *untagged* statements to record (0.0..1.0).
+        sample_rate: Fraction of the statements outside a trusted request to
+            record (0.0..1.0).
         on_record: Optional callback receiving an :class:`Observation` after
             each successful buffer record.
     """
@@ -114,10 +116,7 @@ def attach(
         if context is None:
             return
         try:
-            sampled_out = (
-                sample_rate < 1.0 and current_request_id() is None and rng.random() >= sample_rate
-            )
-            setattr(context, _START_ATTR, None if sampled_out else time.perf_counter())
+            setattr(context, _START_ATTR, time.perf_counter())
         except AttributeError:
             _LOG.debug("slowquery.hooks.context_not_writable")
         except Exception:
@@ -127,6 +126,11 @@ def attach(
         if _is_explain(statement):
             return  # the worker's own EXPLAIN, never a user query
         duration_ms = (time.perf_counter() - start) * 1000.0
+        # Trust is read now, when the statement is recorded, and once.
+        tag = current_tag()
+        trusted = tag is not None and tag.is_trusted()
+        if not trusted and sample_rate < 1.0 and rng.random() >= sample_rate:
+            return
         try:
             fp = _fingerprint(statement)
         except Exception as exc:
@@ -148,7 +152,8 @@ def attach(
                     statement=statement,
                     parameters=parameters,
                     executemany=bool(executemany),
-                    request_id=current_request_id(),
+                    request_id=tag.id if tag is not None and trusted else None,
+                    untrusted=tag is not None and not trusted,
                 )
             )
         except Exception:

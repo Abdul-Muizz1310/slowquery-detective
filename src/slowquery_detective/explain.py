@@ -42,7 +42,13 @@ from slowquery_detective.core.catalog import CatalogFacts
 from slowquery_detective.core.fingerprint import Fingerprint, is_explainable, quiet_parse
 from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.rules import run_rules
-from slowquery_detective.core.rules.base import Rule, RuleContext, RuleSettings, Suggestion
+from slowquery_detective.core.rules.base import (
+    Rule,
+    RuleContext,
+    RuleResult,
+    RuleSettings,
+    Suggestion,
+)
 from slowquery_detective.core.scrub import scrub_plan
 from slowquery_detective.core.verdict import Finding, VerifySettings
 from slowquery_detective.logs import RateLimitedLog
@@ -646,13 +652,17 @@ class ExplainWorker:
             ),
             self._rules,
         )
-        for failure in result.failures:
-            self._log.warning(
-                "slowquery_detective.rules.failure",
-                key=failure.rule_name,
-                extra={"rule_name": failure.rule_name, "error": failure.error},
-            )
+        log_rule_failures(self._log, result)
         return result.suggestions
+
+
+def log_rule_failures(log: RateLimitedLog, result: RuleResult) -> None:
+    for failure in result.failures:
+        log.warning(
+            "slowquery_detective.rules.failure",
+            key=failure.rule_name,
+            extra={"rule_name": failure.rule_name, "error": failure.error},
+        )
 
 
 def _running_on(loop: asyncio.AbstractEventLoop) -> bool:
