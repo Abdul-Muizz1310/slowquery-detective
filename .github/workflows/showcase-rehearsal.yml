@@ -34,6 +34,7 @@ jobs:
           name: dist
           path: dist/
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
       - run: scripts/smoke_test.sh
       - run: uv run --isolated --frozen --only-group release twine check --strict dist/*
@@ -70,4 +71,5 @@ jobs:
           name: showcase
           path: showcase-out/
           if-no-files-found: error
+          overwrite: true
           retention-days: 30

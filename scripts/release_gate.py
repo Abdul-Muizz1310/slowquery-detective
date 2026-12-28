@@ -1,7 +1,8 @@
 """The first job of a release: may this tag be published at all? (package baseline 4.4)
 
-The tag must name the version in ``pyproject.toml``, its commit must be on ``main``, and the newest
-``ci`` run of that commit must be green. Standard library only: nothing is installed in this job.
+The tag must name the version in ``pyproject.toml``, the changelog must have an entry for it, its
+commit must be on ``main``, and the newest ``ci`` run of that commit must be green. Standard library
+only: nothing is installed in this job.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+
+from release_assets import AssetError, notes_of
 
 # The forms PyPI keeps as they are. Another spelling would be published under another name.
 _VERSION_RE = re.compile(r"\d+\.\d+\.\d+(rc\d+)?")
@@ -33,6 +36,10 @@ def check(repo: Path, *, tag: str, sha: str, ci_runs: str) -> None:
         raise GateError(f"the version {version!r} is not in the form 1.2.3 or 1.2.3rc4")
     if tag != f"v{version}":
         raise GateError(f"the tag {tag!r} does not name version {version}")
+    try:  # the last job needs it, and by then the files are on PyPI
+        notes_of((repo / "CHANGELOG.md").read_text(encoding="utf-8"), version)
+    except AssetError as exc:
+        raise GateError(str(exc)) from None
     on_main = subprocess.run(
         ["git", "merge-base", "--is-ancestor", sha, "origin/main"], cwd=repo, capture_output=True
     )

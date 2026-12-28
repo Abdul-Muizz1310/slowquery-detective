@@ -39,6 +39,7 @@ class ReleaseHost(Protocol):
     def create_draft(self, tag: str, *, prerelease: bool, notes: str) -> None: ...
     def upload(self, tag: str, files: list[Path]) -> None: ...
     def publish(self, tag: str, *, prerelease: bool) -> None: ...
+    def remove(self, asset_id: int) -> None: ...
 
 
 class GitHub:
@@ -74,6 +75,10 @@ class GitHub:
     def publish(self, tag: str, *, prerelease: bool) -> None:
         flags = ("--draft=false", f"--prerelease={str(prerelease).lower()}")
         self._gh("release", "edit", tag, *flags, "--repo", self.repository)
+
+    def remove(self, asset_id: int) -> None:
+        path = f"repos/{self.repository}/releases/assets/{asset_id}"
+        self._gh("api", "-X", "DELETE", path)
 
 
 def notes_of(changelog: str, version: str) -> str:
@@ -117,19 +122,29 @@ def attach(github: ReleaseHost, tag: str, folder: Path, *, notes: str) -> None:
     releases = github.releases_of(tag)
     if len(releases) > 1:
         raise AssetError(f"{len(releases)} releases have the tag {tag}")
-    held = releases[0]["assets"] if releases else []
-    for asset in held:
+    published = bool(releases) and not releases[0]["draft"]
+    held = []
+    cut_short = []  # an upload that failed leaves an empty asset, which GitHub says to delete
+    for asset in releases[0]["assets"] if releases else []:
         name = asset["name"]
         if name not in files:
             raise AssetError(f"the release holds {name}, which this run did not build")
-        if asset["state"] != "uploaded" or github.read(asset["id"]) != files[name].read_bytes():
+        if asset["state"] != "uploaded":
+            if published:
+                raise AssetError(f"{name} of the published release is not complete")
+            cut_short.append(asset["id"])
+        elif github.read(asset["id"]) != files[name].read_bytes():
             raise AssetError(f"the release holds {name} with other bytes; nothing was replaced")
-    missing = sorted(files.keys() - {asset["name"] for asset in held})
+        else:
+            held.append(name)
+    missing = sorted(files.keys() - set(held))
 
-    if releases and not releases[0]["draft"]:
+    if published:
         if missing:
             raise AssetError(f"the published release lacks {', '.join(missing)}")
         return
+    for asset_id in cut_short:
+        github.remove(asset_id)
     if not releases:
         github.create_draft(tag, prerelease=prerelease, notes=notes)
     if missing:

@@ -669,17 +669,9 @@ def test_RB_20_the_job_downloads_and_never_builds() -> None:
 @pytest.mark.parametrize("name", ["release_gate.py", "release_assets.py"])
 def test_the_release_scripts_need_the_standard_library_only(name: str) -> None:
     """Their jobs hold the write permission, or decide on it: nothing is installed there."""
-    done = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-S",
-            "-c",
-            f"import runpy; runpy.run_path({str(ROOT / 'scripts' / name)!r})",
-        ],
-        capture_output=True,
-        text=True,
-    )
+    folder = str(ROOT / "scripts")
+    code = f"import sys; sys.path.append({folder!r}); import {name.removesuffix('.py')}"
+    done = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
 
 
