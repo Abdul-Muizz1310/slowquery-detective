@@ -265,7 +265,7 @@ async def test_a_version_2_store_that_lost_its_version_table_starts_again(
     await again.close()
 
 
-def runtime_of(store: PostgresStoreWriter) -> Runtime:
+def runtime_of(store: PostgresStoreWriter, **kw: Any) -> Runtime:
     host = create_async_engine(store.url)
     return Runtime(
         service="one",
@@ -274,6 +274,7 @@ def runtime_of(store: PostgresStoreWriter) -> Runtime:
         buffer=RingBuffer(),
         worker=ExplainWorker(host, store, [], None, service="one"),
         retention_s=60,
+        **kw,
     )
 
 
@@ -321,7 +322,8 @@ async def test_ST_06_a_failed_migration_leaves_version_1_whole(
     await version_1(url)
     before = await shape(url)
     await run(url, "CREATE VIEW public.watching AS SELECT * FROM slowquery.suggestions")
-    runtime = runtime_of(PostgresStoreWriter(url))
+    minutes = itertools.count(0.0, 60.0)  # so no attempt has to wait for the back-off
+    runtime = runtime_of(PostgresStoreWriter(url), now=lambda: next(minutes))
     with caplog.at_level(logging.ERROR, logger="slowquery_detective"):
         assert await runtime.ensure_ready() is False
     assert len([r for r in caplog.records if r.levelno == logging.ERROR]) == 1

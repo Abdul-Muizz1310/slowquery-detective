@@ -129,7 +129,7 @@ async def test_a_request_row_that_leaves_takes_its_index_entry_with_it() -> None
             "one", Batch(fingerprints={A: _fingerprint()}, requests={(rid, A): _request()})
         )
     assert sum(len(ids) for ids in store._requests_of.values()) == 2
-    await store.sweep("one", T0 + 1_000 * SECOND)
+    await store.sweep("one", T0 + timedelta(days=9))
     assert not store._requests_of and not store._samples and not store._fps
 
 

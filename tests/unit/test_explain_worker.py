@@ -1030,7 +1030,7 @@ async def test_PV_16_a_password_reaches_no_record_and_no_repr(
         await w.stop()
     assert counted(w) == {"connect_failed": 1}
     formatted = "".join(logging.Formatter().format(r) + str(vars(r)) for r in caplog.records)
-    assert "store_unavailable" in formatted  # both failures were logged
+    assert "store.unavailable" in formatted  # both failures were logged
     assert "explain.failure" in formatted
     assert "pw-secret" not in formatted
     assert "pw-secret" not in repr(options) + repr(w)

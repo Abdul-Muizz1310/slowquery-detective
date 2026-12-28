@@ -99,6 +99,11 @@ def test_01_cases_have_unique_names_and_positive_iterations(bench: ModuleType) -
         assert case.iterations % case.batch == 0, case.name
 
 
+def test_B2_the_orm_select_is_620_characters_and_parses(bench: ModuleType) -> None:
+    assert abs(len(bench.ORM_SELECT) - 620) <= 15
+    assert fingerprint(bench.ORM_SELECT).query is not None
+
+
 # ---------------------------------------------------------------------------
 # Case 2
 # ---------------------------------------------------------------------------

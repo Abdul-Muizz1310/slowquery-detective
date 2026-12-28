@@ -6,6 +6,7 @@ import logging
 import threading
 
 import pytest
+
 from slowquery_detective.logs import Backoff, OutageLog, RateLimitedLog
 
 LOGGER = logging.getLogger("slowquery_detective.test_logs")

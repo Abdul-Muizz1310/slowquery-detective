@@ -22,7 +22,7 @@ from slowquery_detective.core.rules import default_rules
 from slowquery_detective.explain import ExplainJob, ExplainWorker
 from slowquery_detective.hooks import Observation
 from slowquery_detective.recorder import Batch, Recorder
-from slowquery_detective.runtime import Runtime, StoreUnavailable
+from slowquery_detective.runtime import Runtime, StoreUnavailableError
 from slowquery_detective.store import ListQuery
 
 UNREACHABLE = "postgresql+asyncpg://u:p@127.0.0.1:1/db"
@@ -497,7 +497,7 @@ async def test_ST_19_start_attempts_back_off(
         gaps = [b - a for a, b in zip(store.attempts, store.attempts[1:], strict=False)]
         assert gaps == [1, 2, 4, 8, 16, 32, 60, 60]
 
-        with pytest.raises(StoreUnavailable):
+        with pytest.raises(StoreUnavailableError):
             await rt.read(lambda s: s.get_query("magpie", FP))
         assert len(store.attempts) == 9  # the read opened no connection
 
@@ -516,7 +516,7 @@ async def test_ST_19_reads_that_arrive_together_make_one_attempt(engine: AsyncEn
     results = await asyncio.gather(
         *(rt.read(lambda s: s.get_query("magpie", FP)) for _ in range(5)), return_exceptions=True
     )
-    assert [type(r) for r in results] == [StoreUnavailable] * 5
+    assert [type(r) for r in results] == [StoreUnavailableError] * 5
     assert len(store.attempts) == 1
 
 
@@ -545,7 +545,7 @@ async def test_a_read_that_fails_says_unavailable_and_logs_once_a_minute(
 
     with caplog.at_level(logging.INFO, logger="slowquery_detective.runtime"):
         for _ in range(3):
-            with pytest.raises(StoreUnavailable):
+            with pytest.raises(StoreUnavailableError):
                 await rt.read(broken)
     assert [r.levelname for r in caplog.records] == ["ERROR"]
 

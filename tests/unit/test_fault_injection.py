@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import slowquery_detective.hooks as hooks_module
+import slowquery_detective.runtime as runtime_module
 import slowquery_detective.tagging as tagging_module
 from slowquery_detective import InMemoryStoreWriter, install
 from slowquery_detective.buffer import RingBuffer
@@ -68,12 +69,16 @@ FAULTS: dict[str, Callable[[Patch], None]] = {
     "hook: fingerprint": lambda patch: patch.setattr(hooks_module, "_fingerprint", boom),
     "buffer": lambda patch: patch.setattr(RingBuffer, "record", boom),
     "recorder: observe": lambda patch: patch.setattr(Recorder, "observe", boom),
-    "recorder: drain": lambda patch: patch.setattr(Recorder, "drain", boom),
-    "runtime: observe": lambda patch: patch.setattr(Runtime, "observe", boom),
+    "recorder: take": lambda patch: patch.setattr(Recorder, "take", boom),
+    "runtime: observe": lambda patch: patch.setattr(runtime_module, "is_explainable", boom),
     "runtime: flush": lambda patch: patch.setattr(Runtime, "flush", async_boom),
     "worker: submit": lambda patch: patch.setattr(ExplainWorker, "submit", boom),
     "worker: job": lambda patch: patch.setattr(ExplainWorker, "_explain", async_boom),
     "verifier": lambda patch: patch.setattr(Verifier, "verify", async_boom),
+    "lifespan: attach": lambda patch: patch.setattr(hooks_module, "attach", boom),
+    "lifespan: detach": lambda patch: patch.setattr(hooks_module, "detach", boom),
+    "lifespan: worker start": lambda patch: patch.setattr(ExplainWorker, "start", async_boom),
+    "lifespan: worker stop": lambda patch: patch.setattr(ExplainWorker, "stop", async_boom),
     "store": lambda _: None,
     "store: start": lambda _: None,
     "rules": lambda _: None,
@@ -121,9 +126,11 @@ async def test_BD_17_a_broken_component_never_reaches_the_host(
         service="one",
         engine_factory=lambda *_: cast(AsyncEngine, FakeEngine()),
     )
+    if fault == "lifespan: attach":
+        hooks_module.detach(engine)  # as after an earlier lifespan of the same app
+    if fault is not None:
+        FAULTS[fault](monkeypatch)
     async with app.router.lifespan_context(app):
-        if fault is not None:
-            FAULTS[fault](monkeypatch)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
             for n in range(1, 6):
