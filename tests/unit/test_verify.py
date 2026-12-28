@@ -10,13 +10,13 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
-from slowquery_detective.core.verdict import Probe, VerifySettings
-from slowquery_detective.verify import Verifier, verify_suggestions
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from slowquery_detective.core.catalog import CatalogFacts
 from slowquery_detective.core.fingerprint import fingerprint
 from slowquery_detective.core.rules.base import Suggestion
+from slowquery_detective.core.verdict import Probe, VerifySettings
+from slowquery_detective.verify import Verifier, verify_suggestions
 from tests.rule_contexts import candidate, node
 
 SQL = "SELECT x FROM s.t WHERE a = $1"

@@ -616,6 +616,19 @@ def test_a_sort_key_follows_the_equality_keys() -> None:
     assert sort(ctx) == candidate("t", "a", "o desc")
 
 
+def test_a_recheck_condition_counts_as_applied() -> None:
+    """A bitmap scan tests its index condition again: it stands in Recheck Cond, not in Filter."""
+    bitmap = scan("t", filter=None, recheck_cond="(t.a = $1)")
+    plan = node(
+        "Sort",
+        bitmap.model_copy(update={"node_type": "Bitmap Heap Scan"}),
+        sort_key=("t.o",),
+        total_cost=5_000.0,
+    )
+    ctx = context("SELECT 1 FROM s.t WHERE a = $1 ORDER BY o", plan, SORTED)
+    assert sort(ctx) == candidate("t", "a", "o")
+
+
 @pytest.mark.parametrize(
     ("change", "fires"),
     [
@@ -656,7 +669,7 @@ def test_RU_36_select_star_counts_the_output_columns(
             0.7,
         )
         assert found.rule_name == "select_star_wide_table"
-        assert str(columns) in found.rationale
+        assert f"puts out {columns} columns" in found.rationale
 
 
 # --------------------------------------------------------------------------

@@ -178,6 +178,34 @@ async def test_EX_18_function_volatility(conn: AsyncConnection, overloads: None)
     assert await volatility("no_such_function(n)") != "immutable"
 
 
+async def test_EX_18_aggregates_sets_and_domains(
+    conn: AsyncConnection, lab: asyncpg.Connection
+) -> None:
+    """pg_proc marks sum() and unnest() immutable, yet no index can hold them."""
+    await lab.execute(
+        "CREATE DOMAIN public.mail AS varchar(50); CREATE DOMAIN public.work_mail AS public.mail;"
+        "CREATE TABLE public.mixed (n int, tags text[], address public.work_mail)"
+    )
+    try:
+        plan = scan("public", "mixed")
+        for call, usable in (
+            ("sum(n)", False),
+            ("count(n)", False),
+            ("max(address)", False),
+            ("unnest(tags)", False),
+            ("lower(address)", True),
+        ):
+            found = await facts(conn, plan, f"SELECT 1 FROM public.mixed ORDER BY {call}")
+            assert [f.volatility == "immutable" for f in found.functions] == [usable], call
+        relation = found.relation("public", "mixed")
+        assert relation is not None
+        assert {c.name: c.type for c in relation.columns}["address"] == "character varying"
+    finally:
+        await lab.execute(
+            "DROP TABLE public.mixed; DROP DOMAIN public.work_mail; DROP DOMAIN public.mail"
+        )
+
+
 async def test_EX_18_lower_text_and_the_order_by_functions(conn: AsyncConnection) -> None:
     plan = scan("lab", "customers", "c")
     found = await facts(

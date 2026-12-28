@@ -423,6 +423,35 @@ async def test_RU_28_a_sort_on_an_expression(
     assert await uses(advice, found.index)
 
 
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT id FROM scratch.o ORDER BY char_length(name) LIMIT 5", "char_length(name)"),
+        ("SELECT id FROM scratch.o ORDER BY btrim(name) LIMIT 5", "btrim(name)"),
+        ("SELECT id FROM scratch.o ORDER BY unnest(tags) LIMIT 5", None),
+        ("SELECT k, sum(id) FROM scratch.o GROUP BY k ORDER BY sum(id) DESC LIMIT 5", None),
+        ("SELECT k, count(id) FROM scratch.o GROUP BY k ORDER BY count(id) LIMIT 5", None),
+        ("SELECT id FROM scratch.o WHERE k = 7 AND body IS NULL", "k"),
+    ],
+    ids=["char_length", "btrim", "set-returning", "sum", "count", "domain-over-json"],
+)
+async def test_RU_28_only_what_an_index_can_hold(
+    conn: AsyncConnection, scratch: asyncpg.Connection, sql: str, expected: str | None
+) -> None:
+    await scratch.execute(
+        "CREATE DOMAIN scratch.doc AS json;"
+        "CREATE TABLE scratch.o AS SELECT g AS id, g % 5000 AS k, 'P' || g AS name, "
+        "ARRAY['a', 'b'] AS tags, NULL::scratch.doc AS body FROM generate_series(1, 50000) g;"
+        "ANALYZE scratch.o"
+    )
+    # Sorts of a few groups are cheap: count every sort.
+    advice = await advise(conn, sql, sort_min_cost=0.0)
+    found = [s.index for s in advice.suggestions if s.index is not None]
+    assert found == ([candidate("o", expected, schema="scratch")] if expected else [])
+    for which in found:
+        await apply(scratch, which)
+
+
 async def test_RU_29_a_sort_in_a_join_targets_the_table_of_the_key(
     conn: AsyncConnection, scratch: asyncpg.Connection
 ) -> None:
