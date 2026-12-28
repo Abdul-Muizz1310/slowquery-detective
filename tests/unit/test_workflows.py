@@ -161,6 +161,7 @@ def test_PK_13_lint_job_runs_ruff_mypy_and_the_typed_consumer() -> None:
         "uv run mypy src/",
         "uv run mypy scripts/",
         "uv run mypy --strict tests/typing/consumer.py",
+        "uv run python scripts/build_docs.py --check",
     ):
         assert command in runs, command
 

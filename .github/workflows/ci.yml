@@ -29,6 +29,7 @@ jobs:
       - run: uv run mypy src/
       - run: uv run mypy scripts/
       - run: uv run mypy --strict tests/typing/consumer.py
+      - run: uv run python scripts/build_docs.py --check
 
   test:
     needs: lint
