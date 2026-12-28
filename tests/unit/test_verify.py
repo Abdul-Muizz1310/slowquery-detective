@@ -81,6 +81,23 @@ async def test_HY_10_the_cap_keeps_the_most_confident(monkeypatch: pytest.Monkey
     ]
 
 
+async def test_HY_10_the_cap_follows_confidence_not_the_callers_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _probe(self: Verifier, conn: Any, which: Any, *_: Any) -> Probe:
+        return Probe("planned", 1_000.0, 10.0, True)
+
+    monkeypatch.setattr(Verifier, "_probe", _probe)
+    verifier, conn = Verifier(VerifySettings(max_candidates=1)), Connection()
+    await verifier.prepare(as_connection(conn))
+    given = [index("a", 0.2), index("b", 0.9), index("c", 0.9)]
+    findings = await verifier.verify(
+        as_connection(conn), SQL, (1,), node(), given, fingerprint(SQL).query, CatalogFacts()
+    )
+    assert [f.suggestion for f in findings] == given  # the order given stays
+    assert [f.verdict.reason for f in findings] == ["verification_cap", None, "verification_cap"]
+
+
 async def test_HY_14_the_extension_is_checked_every_600_seconds() -> None:
     clock = [0.0]
     verifier, conn = Verifier(VerifySettings(), now=lambda: clock[0]), Connection()
@@ -128,7 +145,9 @@ async def test_HY_19_verify_suggestions_validates_its_arguments() -> None:
         ({"sql": 5}, TypeError),
         ({"parameters": "abc"}, TypeError),
         ({"suggestions": ["CREATE INDEX"]}, TypeError),
+        ({"suggestions": iter(FIVE[:1])}, TypeError),
         ({"origin": "elsewhere"}, ValueError),
+        ({"confirmed_at": "2026-12-28"}, TypeError),
         ({"confirmed_at": NOW.replace(tzinfo=None)}, ValueError),
         ({"sql": "UPDATE s.t SET a = $1"}, ValueError),
         ({"sql": "SELECT x FROM s.t WHERE a = $1 FOR UPDATE"}, ValueError),

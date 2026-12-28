@@ -13,8 +13,10 @@ from typing import Any
 import asyncpg
 import pytest
 from sqlalchemy import event, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
+from slowquery_detective import verify as verify_module
 from slowquery_detective.catalog_lookup import CatalogLookup
 from slowquery_detective.core.catalog import CatalogFacts
 from slowquery_detective.core.ddl import IndexCandidate, render_create_index
@@ -304,6 +306,103 @@ async def test_HY_11_one_failing_candidate_does_not_stop_the_next(engine: AsyncE
     assert (failed.verdict.reason, failed.verdict.est_cost_before) == ("verification_failed", None)
     await bench.worker.close()
     await alone.worker.close()
+
+
+ON_BOTH = (
+    "SELECT o.id FROM lab.customers c JOIN lab.orders o ON o.customer_id = c.id WHERE c.email = $1"
+)
+ORDERS = candidate("orders", "customer_id", schema="lab")
+
+
+async def test_HY_11_a_failed_candidate_leaves_no_index_behind(
+    engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A savepoint's rollback keeps the hypothetical index: the next plan must not use it."""
+    alone = Bench(engine, [Proposes(ORDERS)])
+    [expected] = await alone.run(ON_BOTH, EMAIL)
+    await alone.worker.close()
+
+    calls = 0
+    real = verify_module.explain
+
+    async def _explain(conn: AsyncConnection, statement: str, parameters: Any) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:  # the first candidate's EXPLAIN; the baseline goes through the worker
+            await conn.exec_driver_sql("SELECT 1 / 0")
+        return await real(conn, statement, parameters)
+
+    monkeypatch.setattr(verify_module, "explain", _explain)
+    both = Bench(engine, [Proposes(LAB_1, "first", 0.9), Proposes(ORDERS, "second", 0.8)])
+    found = {f.suggestion.rule_name: f.verdict for f in await both.run(ON_BOTH, EMAIL)}
+    assert found["first"].reason == "verification_failed"
+    assert found["second"] == expected.verdict
+    await both.worker.close()
+
+
+async def test_HY_11_a_lost_connection_is_no_verdict(
+    engine: AsyncEngine, lab: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, catalog = await advice(engine, LAB_1_SQL, EMAIL)
+    real = verify_module.explain
+    calls = 0
+
+    async def _explain(conn: AsyncConnection, statement: str, parameters: Any) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 2:  # after the baseline
+            pid = (await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+            await lab.fetchval("SELECT pg_terminate_backend($1)", pid)
+        return await real(conn, statement, parameters)
+
+    monkeypatch.setattr(verify_module, "explain", _explain)
+    with pytest.raises(DBAPIError):
+        await verify_suggestions(
+            engine,
+            sql=LAB_1_SQL,
+            parameters=(EMAIL,),
+            suggestions=result.suggestions,
+            catalog=catalog,
+            origin="plan",
+            confirmed_at=NOW,
+        )
+
+
+async def test_HY_19_an_autocommit_engine_gets_the_envelope_too(
+    lab_dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = create_async_engine(asyncpg_url(lab_dsn), isolation_level="AUTOCOMMIT")
+    seen: list[tuple[str, ...]] = []
+    real = verify_module.explain
+
+    async def _explain(conn: AsyncConnection, statement: str, parameters: Any) -> object:
+        row = await conn.execute(
+            text(
+                "SELECT current_setting('transaction_read_only'), "
+                "current_setting('statement_timeout'), current_setting('lock_timeout')"
+            )
+        )
+        seen.append(tuple(row.one()))
+        return await real(conn, statement, parameters)
+
+    result, catalog = await advice(host, LAB_1_SQL, EMAIL)
+    monkeypatch.setattr(verify_module, "explain", _explain)
+    [found] = await verify_suggestions(
+        host,
+        sql=LAB_1_SQL,
+        parameters=(EMAIL,),
+        suggestions=result.suggestions,
+        catalog=catalog,
+        origin="plan",
+        confirmed_at=NOW,
+    )
+    assert found.verification.status == "verified"
+    assert seen == [("on", "2s", "500ms")] * 2
+    async with host.connect() as conn:  # the engine's own setting is back
+        assert (
+            await conn.execute(text("SELECT current_setting('transaction_read_only')"))
+        ).scalar_one() == "off"
+    await host.dispose()
 
 
 async def test_HY_12_a_models_index_passes_the_same_check(engine: AsyncEngine) -> None:

@@ -126,7 +126,13 @@ def test_HY_04_the_margin_and_the_minimum_are_settings() -> None:
         (["a", "b"], "a = 1 AND b > 2", {"a": 4, "b": 4}, None),
         (["a", "o desc"], "a = 1", {"a": 4, "o": 4}, None),
         (["lower(a)"], "lower(a) = 'x'", {"a": 4}, None),
-        (["b"], "a = 1", {"a": 4, "b": 4}, None),  # another rule's key: a join column
+        # Neither ranged over nor sorted by: ANY, a cast, a join column.
+        (["a"], "a = ANY ($1)", {"a": 4}, "low_selectivity"),
+        (["a"], "a::text = 'x'", {"a": 4}, "low_selectivity"),
+        (["b"], "a = 1", {"a": 4, "b": 4}, "low_selectivity"),
+        (["b"], "a = 1", {"a": 4, "b": 5_000}, None),
+        (["o"], "a = 1", {"a": 4, "o": 4}, None),
+        (["a"], "a = 1 AND a > 0", {"a": 4}, "low_selectivity"),
     ],
 )
 def test_the_selectivity_guard(
