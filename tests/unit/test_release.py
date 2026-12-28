@@ -23,6 +23,8 @@ from tests.unit.test_workflows import FILES, WORKFLOWS, load
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE = "release.yml"
+DIST_ID = "${{ needs.build.outputs.dist }}"
+SHOWCASE_ID = "${{ needs.showcase.outputs.showcase }}"
 REHEARSAL = "showcase-rehearsal.yml"
 JOBS = {"gate", "build", "showcase", "publish", "release-assets"}
 
@@ -109,7 +111,7 @@ def test_RB_17_only_publish_gets_an_identity_token() -> None:
 def test_RB_18_publish_downloads_and_uploads_and_does_nothing_else() -> None:
     download, upload = steps(RELEASE, "publish")
     assert str(download["uses"]).startswith("actions/download-artifact@")
-    assert download["with"] == {"name": "dist", "path": "dist"}
+    assert download["with"] == {"artifact-ids": DIST_ID, "path": "dist"}
     assert re.fullmatch(r"pypa/gh-action-pypi-publish@[0-9a-f]{40}", upload["uses"])
     assert "with" not in upload  # attestations stay on; duplicates fail; no other index
     text = (WORKFLOWS / RELEASE).read_text(encoding="utf-8")
@@ -141,19 +143,35 @@ def test_P_18_a_candidate_is_built_as_a_final_is() -> None:
 
 @pytest.mark.parametrize("name", ["ci.yml", RELEASE, REHEARSAL])
 def test_RB_30_the_files_that_are_checked_are_the_files_that_are_kept(name: str) -> None:
-    commands = runs(name, "build")
-    order = [
-        commands.index("uv build"),
-        commands.index("scripts/smoke_test.sh"),
-        commands.index(
-            "uv run --isolated --frozen --only-group release twine check --strict dist/*"
-        ),
-    ]
-    assert order == sorted(order)
-    assert sum("uv build" in command for command in commands) == 1
+    """They are stored before anything but the build ran: no package that a check installs can
+    change them. A check that fails still stops every job after this one."""
     [upload] = uses(name, "build", "actions/upload-artifact")
-    assert steps(name, "build")[-1] is not None and steps(name, "build")[-1] == upload
     assert (upload["with"]["name"], upload["with"]["path"]) == ("dist", "dist/")
+    order = steps(name, "build")
+    built = next(k for k, step in enumerate(order) if step.get("run") == "uv build")
+    assert order[built + 1] == upload
+    assert [step["run"] for step in order[built + 2 :]] == [
+        "scripts/smoke_test.sh",
+        "uv run --isolated --frozen --only-group release twine check --strict dist/*",
+    ]
+    assert sum("uv build" in command for command in runs(name, "build")) == 1
+
+
+@pytest.mark.parametrize("name", [RELEASE, REHEARSAL])
+def test_a_later_job_cannot_be_given_other_files(name: str) -> None:
+    """An artifact can be replaced under its name by any job of the run, but not under its id."""
+    jobs = load(name)["jobs"]
+    for job, output in (("build", "dist"), ("showcase", "showcase")):
+        [upload] = uses(name, job, "actions/upload-artifact")
+        assert upload["id"] == output
+        assert jobs[job]["outputs"] == {output: f"${{{{ steps.{output}.outputs.artifact-id }}}}"}
+    for job in jobs:
+        for download in uses(name, job, "actions/download-artifact"):
+            assert set(download["with"]) == {"artifact-ids", "path"}, job
+            source = re.fullmatch(
+                r"\$\{\{ needs\.(\w+)\.outputs\.\w+ \}\}", download["with"]["artifact-ids"]
+            )
+            assert source and source[1] in jobs[job]["needs"], job
 
 
 def test_RB_20_the_built_files_are_kept_30_days() -> None:
@@ -379,31 +397,32 @@ class Releases:
 
 TAG = "v0.3.0rc1"
 NAMES = (
-    "slowquery_detective-0.3.0rc1-py3-none-any.whl",
-    "slowquery_detective-0.3.0rc1.tar.gz",
-    "showcase-slowquery-detective-0.3.0rc1.json",
-    "docs-slowquery-detective-0.3.0rc1.json",
+    "dist/slowquery_detective-0.3.0rc1-py3-none-any.whl",
+    "dist/slowquery_detective-0.3.0rc1.tar.gz",
+    "showcase/showcase-slowquery-detective-0.3.0rc1.json",
+    "showcase/docs-slowquery-detective-0.3.0rc1.json",
 )
+
+
+def _folder(parent: Path, version: str = "0.3.0rc1") -> Path:
+    """What the job downloads: each artifact in its own folder."""
+    folder = parent / "assets"
+    for name in NAMES:
+        path = folder / name.replace("0.3.0rc1", version)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f"bytes of {name}".encode())
+    return folder
 
 
 @pytest.fixture()
 def assets(tmp_path: Path) -> Path:
-    folder = tmp_path / "assets"
-    folder.mkdir()
-    for name in NAMES:
-        (folder / name).write_bytes(f"bytes of {name}".encode())
-    return folder
-
-
-def _sums(folder: Path) -> bytes:
-    lines = [
-        f"{hashlib.sha256((folder / n).read_bytes()).hexdigest()}  {n}\n" for n in sorted(NAMES)
-    ]
-    return "".join(lines).encode()
+    return _folder(tmp_path)
 
 
 def _all(folder: Path) -> dict[str, bytes]:
-    return {name: (folder / name).read_bytes() for name in NAMES} | {"SHA256SUMS": _sums(folder)}
+    files = {Path(name).name: (folder / name).read_bytes() for name in NAMES}
+    sums = [f"{hashlib.sha256(files[name]).hexdigest()}  {name}\n" for name in sorted(files)]
+    return files | {"SHA256SUMS": "".join(sums).encode()}
 
 
 def _held(github: Releases) -> dict[str, bytes]:
@@ -421,12 +440,8 @@ def test_RB_20_a_new_release_gets_every_file_before_it_is_published(assets: Path
 
 @pytest.mark.parametrize(("tag", "prerelease"), [("v0.3.0rc1", True), ("v0.3.0", False)])
 def test_RB_22_a_candidate_is_a_pre_release(tmp_path: Path, tag: str, prerelease: bool) -> None:
-    folder = tmp_path / "assets"
-    folder.mkdir()
-    for name in NAMES:
-        (folder / name.replace("0.3.0rc1", tag[1:])).write_bytes(b"x")
     github = Releases()
-    release_assets.attach(github, tag, folder, notes="n")
+    release_assets.attach(github, tag, _folder(tmp_path, tag[1:]), notes="n")
     assert github.releases[0]["prerelease"] is prerelease
 
 
@@ -449,7 +464,7 @@ def test_P_40_a_second_run_changes_nothing(assets: Path) -> None:
 
 
 @pytest.mark.parametrize("draft", [True, False])
-@pytest.mark.parametrize("name", [*NAMES, "SHA256SUMS"])
+@pytest.mark.parametrize("name", [*(Path(name).name for name in NAMES), "SHA256SUMS"])
 def test_P_40_other_bytes_fail_before_any_upload(assets: Path, name: str, draft: bool) -> None:
     github = Releases()
     github.add(TAG, draft=draft, assets={name: b"other"})
@@ -489,15 +504,29 @@ def test_P_40_two_releases_of_one_tag_fail(assets: Path) -> None:
 def test_RB_20_a_run_without_every_file_attaches_none(assets: Path, missing: str) -> None:
     (assets / missing).unlink()
     github = Releases()
-    with pytest.raises(release_assets.AssetError, match=re.escape(missing)):
+    with pytest.raises(release_assets.AssetError, match=re.escape(Path(missing).name)):
         release_assets.attach(github, TAG, assets, notes="n")
     assert github.writes == []
 
 
-def test_RB_20_a_run_with_another_file_attaches_none(assets: Path) -> None:
-    (assets / "slowquery_detective-0.2.1.tar.gz").write_bytes(b"old")
-    with pytest.raises(release_assets.AssetError, match=r"0\.2\.1"):
-        release_assets.attach(Releases(), TAG, assets, notes="n")
+@pytest.mark.parametrize(
+    "name",
+    [
+        "dist/slowquery_detective-0.2.1.tar.gz",
+        "showcase/slowquery_detective-0.3.0rc1-py3-none-any.whl",  # another job's "wheel"
+        "dist/docs-slowquery-detective-0.3.0rc1.json",
+        "other/notes.txt",
+        "notes.txt",
+    ],
+)
+def test_RB_20_a_run_with_another_file_attaches_none(assets: Path, name: str) -> None:
+    path = assets / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"?")
+    github = Releases()
+    with pytest.raises(release_assets.AssetError, match=re.escape(path.name)):
+        release_assets.attach(github, TAG, assets, notes="n")
+    assert github.writes == []
 
 
 def test_the_notes_are_the_releases_part_of_the_changelog() -> None:
@@ -511,8 +540,8 @@ def test_the_notes_are_the_releases_part_of_the_changelog() -> None:
 def test_RB_20_the_job_downloads_and_never_builds() -> None:
     downloads = uses(RELEASE, "release-assets", "actions/download-artifact")
     assert [step["with"] for step in downloads] == [
-        {"name": "dist", "path": "assets"},
-        {"name": "showcase", "path": "assets"},
+        {"artifact-ids": DIST_ID, "path": "assets/dist"},
+        {"artifact-ids": SHOWCASE_ID, "path": "assets/showcase"},
     ]
     assert runs(RELEASE, "release-assets") == ["python3 scripts/release_assets.py assets"]
     text = json.dumps(steps(RELEASE, "release-assets"))
