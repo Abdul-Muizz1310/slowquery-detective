@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -452,6 +453,15 @@ def test_P_14_a_password_that_json_writes_in_another_way() -> None:
 def test_P_14_the_space_around_a_secret_is_not_part_of_it() -> None:
     with pytest.raises(BundleError, match="S-6"):
         scan("a value-of-the-token here", ENV | {"MY_TOKEN": "value-of-the-token\n"})
+
+
+@pytest.mark.parametrize("run", ["x", "eyJ", "a.", "Bearer ", "http"])
+def test_P_14_the_time_of_a_scan_grows_with_the_text(run: str) -> None:
+    """A megabyte of one word took minutes: each letter could start a scheme."""
+    text = run * (1_000_000 // len(run))
+    start = time.perf_counter()
+    scan(text, ENV)
+    assert time.perf_counter() - start < 2.0
 
 
 def test_P_14_two_strings_are_not_one_url() -> None:
