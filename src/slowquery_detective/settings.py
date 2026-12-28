@@ -88,16 +88,20 @@ def _without_values(exc: ValidationError, prefix: str = "") -> ValueError:
     return ValueError("; ".join(problems))
 
 
-def load_settings() -> SlowquerySettings:
-    """The settings of the environment.
+def from_environment[S: BaseSettings](model: type[S]) -> S:
+    """The settings the environment gives ``model``.
 
     Raises:
-        ValueError: a variable is invalid. The message names it, never its value.
+        ValueError: a variable is missing or invalid. The message names it, never its value.
     """
     try:
-        return SlowquerySettings()
+        return model()
     except ValidationError as exc:
-        raise _without_values(exc, PREFIX) from None
+        raise _without_values(exc, str(model.model_config.get("env_prefix", ""))) from None
+
+
+def load_settings() -> SlowquerySettings:
+    return from_environment(SlowquerySettings)
 
 
 def effective_settings(

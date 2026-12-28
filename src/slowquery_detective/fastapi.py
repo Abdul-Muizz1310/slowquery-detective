@@ -38,9 +38,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Annotated, Any, Final, Literal, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, TypeVar
 
-import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -50,7 +49,7 @@ from starlette.types import Scope
 import slowquery_detective.hooks as hooks
 from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.core import default_rules
-from slowquery_detective.core.rules.base import Rule, Suggestion
+from slowquery_detective.core.rules.base import Rule
 from slowquery_detective.core.schemas import (
     QueryDetail,
     QueryDetailV1,
@@ -64,14 +63,19 @@ from slowquery_detective.core.schemas import (
     legacy_row,
 )
 from slowquery_detective.detective import Detective
-from slowquery_detective.explain import ExplainerCallable, ExplainOptions, ExplainWorker
-from slowquery_detective.llm_explainer import LlmConfig
-from slowquery_detective.llm_explainer import explain as llm_explain
+from slowquery_detective.errors import MissingExtraError
+from slowquery_detective.explain import ExplainOptions, ExplainWorker
+from slowquery_detective.llm_config import LlmConfig
 from slowquery_detective.logs import RateLimitedLog
 from slowquery_detective.pg_store import PostgresStoreWriter
 from slowquery_detective.recorder import Recorder
 from slowquery_detective.runtime import Runtime, StoreUnavailableError
-from slowquery_detective.settings import SlowquerySettings, effective_settings, unknown_variables
+from slowquery_detective.settings import (
+    SlowquerySettings,
+    effective_settings,
+    from_environment,
+    unknown_variables,
+)
 from slowquery_detective.store import (
     InMemoryStoreWriter,
     ListOrder,
@@ -84,6 +88,9 @@ from slowquery_detective.tagging import (
     RequestIdMiddleware,
     parse_request_id,
 )
+
+if TYPE_CHECKING:
+    from slowquery_detective.llm import ModelFallback
 
 _LOG = logging.getLogger("slowquery_detective.fastapi")
 
@@ -405,52 +412,18 @@ def _claim(engine: AsyncEngine, app: FastAPI, service: str) -> None:
         )
 
 
-class _LlmClient:
-    """The keep-alive HTTP client for OpenRouter, one per lifespan.
-
-    One client is reused across cascades instead of a new TLS handshake per
-    fallback. It is closed at shutdown and opened again at the next startup,
-    so an app whose lifespan runs more than once keeps its LLM fallback.
-    """
-
-    def __init__(self) -> None:
-        self._client: httpx.AsyncClient | None = None
-
-    def open(self) -> httpx.AsyncClient:
-        if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient()
-        return self._client
-
-    @property
-    def client(self) -> httpx.AsyncClient:
-        return self.open()
-
-    async def aclose(self) -> None:
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
-
-
-def _llm(
-    enable_llm: bool, llm_config: LlmConfig | None
-) -> tuple[ExplainerCallable | None, _LlmClient | None]:
-    if not enable_llm or llm_config is None:
-        return None, None
-    cfg = llm_config
-    holder = _LlmClient()
-
-    async def _explainer(
-        canonical_sql: str, plan_json: dict[str, Any], *, fingerprint_id: str
-    ) -> Suggestion | None:
-        return await llm_explain(
-            canonical_sql,
-            plan_json,
-            config=cfg,
-            fingerprint_id=fingerprint_id,
-            client=holder.client,
-        )
-
-    return _explainer, holder
+def _model_fallback(config: LlmConfig | None) -> ModelFallback:
+    """The LLM client. Imported here only: httpx is the ``[llm]`` extra."""
+    chosen = from_environment(LlmConfig) if config is None else config
+    try:
+        from slowquery_detective.llm import ModelFallback
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").partition(".")[0] != "httpx":
+            raise
+        raise MissingExtraError(
+            'the LLM fallback needs the [llm] extra: pip install "slowquery-detective[llm]"'
+        ) from exc
+    return ModelFallback(chosen)
 
 
 def _wrap_lifespan(app: FastAPI, runtime: Runtime) -> None:
@@ -532,8 +505,9 @@ def install(
     )
     if trust_request is not None and effective.trust_all_request_ids:
         raise ValueError("trust_request contradicts trust_all_request_ids: set one of them")
-    if effective.llm_enabled and llm_config is None:
-        raise ValueError("the LLM fallback needs an llm_config")
+    if llm_config is not None and not isinstance(llm_config, LlmConfig):
+        raise TypeError("llm_config must be an LlmConfig")
+    model = _model_fallback(llm_config) if effective.llm_enabled and effective.enabled else None
     installed: Detective | None = getattr(app.state, "slowquery", None)
     if installed is not None:
         _LOG.warning("slowquery_detective.install.already_installed")
@@ -545,7 +519,7 @@ def install(
     if unknown := unknown_variables(LlmConfig):
         _LOG.warning("slowquery_detective.settings.unknown_variables", extra={"names": unknown})
     runtime = (
-        _wire(app, engine, service, effective, store, chosen_rules, llm_config, trust_request)
+        _wire(app, engine, service, effective, store, chosen_rules, model, trust_request)
         if effective.enabled
         else None
     )
@@ -572,7 +546,7 @@ def _wire(
     settings: SlowquerySettings,
     store: StoreWriter | None,
     rules: tuple[Rule, ...],
-    llm_config: LlmConfig | None,
+    model: ModelFallback | None,
     trust_request: TrustRequest | None,
 ) -> Runtime:
     """Everything that works while the app runs: hooks, tagger, store, worker and lifespan."""
@@ -585,12 +559,11 @@ def _wire(
         chosen = InMemoryStoreWriter()
 
     buffer = RingBuffer()
-    explainer, llm_client = _llm(settings.llm_enabled, llm_config)
     worker = ExplainWorker(
         engine,
         chosen,
         rules,
-        explainer,
+        model,
         service=service,
         options=ExplainOptions.of(settings),
         rule_settings=settings.rule_settings(),
@@ -601,17 +574,14 @@ def _wire(
         hooks.attach(engine, buffer, sample_rate=settings.sample_rate, on_record=runtime.observe)
 
     def _on_start() -> None:
-        # A lifespan that ran before detached the hooks and closed the client.
-        if not hooks.is_attached(engine):
+        if not hooks.is_attached(engine):  # a lifespan that ran before detached them
             _attach()
-        if llm_client is not None:
-            llm_client.open()
 
     async def _on_stop() -> None:
         hooks.detach(engine)
         buffer.clear()
-        if llm_client is not None:
-            await llm_client.aclose()
+        if model is not None:
+            await model.aclose()
 
     runtime = Runtime(
         service=service,

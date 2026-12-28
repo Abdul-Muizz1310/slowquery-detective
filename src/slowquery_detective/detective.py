@@ -104,11 +104,7 @@ class Detective:
                 if runtime is None
                 else runtime.rule_failures + runtime.worker.rule_failures,
             ),
-            llm=LlmStatusV1(
-                state="enabled" if self.enabled and settings.llm_enabled else "disabled",
-                calls_this_hour=0,
-                calls_per_hour=None,
-            ),
+            llm=_llm_status(runtime),
             thresholds=ThresholdsV1(
                 threshold_ms=settings.threshold_ms,
                 n_plus_one_min_calls=settings.n_plus_one_min_calls,
@@ -133,6 +129,17 @@ def _store_status(settings: SlowquerySettings, runtime: Runtime | None) -> Store
         retention_s=settings.retention_s,
         last_flush_at=runtime.last_flush_at,
         last_sweep_at=runtime.last_sweep_at,
+    )
+
+
+def _llm_status(runtime: Runtime | None) -> LlmStatusV1:
+    model = None if runtime is None else runtime.worker.model
+    if model is None:
+        return LlmStatusV1(state="disabled", calls_this_hour=0, calls_per_hour=None)
+    return LlmStatusV1(
+        state="enabled",
+        calls_this_hour=model.calls_this_hour,
+        calls_per_hour=model.calls_per_hour,
     )
 
 

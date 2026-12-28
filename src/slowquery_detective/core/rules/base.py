@@ -176,7 +176,7 @@ def _is_prefix(short: tuple[IndexKey, ...], long: tuple[IndexKey, ...]) -> bool:
     return len(short) < len(long) and long[: len(short)] == short
 
 
-def _merge(suggestions: list[Suggestion], catalog: CatalogFacts) -> list[Suggestion]:
+def merge_suggestions(suggestions: Sequence[Suggestion], catalog: CatalogFacts) -> list[Suggestion]:
     """Drop index candidates that repeat, start, or are covered by another index."""
     best: dict[IndexCandidate, Suggestion] = {}
     for suggestion in suggestions:
@@ -219,5 +219,5 @@ def apply_rules(ctx: RuleContext, rules: Sequence[Rule]) -> RuleResult:
             continue
         if suggestion is not None:
             found.append(suggestion)
-    kept = sorted(_merge(found, ctx.catalog), key=lambda s: (-s.confidence, s.rule_name))
+    kept = sorted(merge_suggestions(found, ctx.catalog), key=lambda s: (-s.confidence, s.rule_name))
     return RuleResult(suggestions=tuple(kept), failures=tuple(failures))
