@@ -184,7 +184,7 @@ def python_fences() -> Iterator[tuple[Page, Fence]]:
 
 
 @pytest.mark.parametrize(
-    ("page", "fence"), python_fences(), ids=lambda v: getattr(v, "path", None) or f"L{v.line}"
+    ("page", "fence"), list(python_fences()), ids=lambda v: getattr(v, "path", None) or f"L{v.line}"
 )
 def test_DOC_05_every_python_fence_parses(page: Page, fence: Fence) -> None:
     compile(fence.code, page.path, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT | ast.PyCF_ONLY_AST)
