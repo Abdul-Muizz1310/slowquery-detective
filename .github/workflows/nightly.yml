@@ -43,7 +43,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv python install 3.12
       - run: uv lock --upgrade --prerelease allow
-      - run: uv sync --all-extras
+      - run: uv sync --frozen --all-extras
       - run: uv run --no-sync pytest -m "(integration or not integration) and not slow"
 
   postgres-versions:
