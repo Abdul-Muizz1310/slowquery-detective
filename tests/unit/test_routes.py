@@ -22,6 +22,7 @@ import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import InMemoryStoreWriter, install
 from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.recorder import Batch
+from tests.rule_contexts import candidate
 
 UNREACHABLE = "postgresql+asyncpg://u:p@127.0.0.1:1/db"
 FP = "0123456789abcdef"
@@ -253,11 +254,11 @@ async def test_25_detail_shape(engine: AsyncEngine) -> None:
             [
                 Suggestion(
                     kind="index",
-                    sql="CREATE INDEX IF NOT EXISTS ix_orders_user_id ON orders(user_id);",
+                    index=candidate("orders", "user_id"),
                     rationale="seq scan",
                     confidence=0.9,
                     source="rules",
-                    rule_name="seq_scan_large_table",
+                    rule_name="selective_seq_scan",
                 )
             ],
         )

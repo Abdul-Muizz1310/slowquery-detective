@@ -180,7 +180,7 @@ def _is_value(node: object) -> bool:
     return isinstance(node, exp.Placeholder)
 
 
-def _column_of(node: object) -> tuple[exp.Column, str | None] | None:
+def column_of(node: object) -> tuple[exp.Column, str | None] | None:
     """Read ``column`` or ``function(column)``: the column, and the function's name."""
     if isinstance(node, exp.Column):
         return None if isinstance(node.this, exp.Star) else (node, None)
@@ -221,7 +221,7 @@ def _predicate(node: exp.Expression, scope: _Scope) -> Predicate | None:
             return None
     else:
         return None
-    read = _column_of(subject)
+    read = column_of(subject)
     if read is None:
         return None
     return Predicate(column=scope.resolve(read[0]), op=op, function=read[1])
@@ -240,7 +240,7 @@ def _order_by(
         node = item.this
         if isinstance(node, exp.Column) and not node.table:
             node = outputs.get(node.name, node)
-        read = _column_of(node)
+        read = column_of(node)
         if read is None:
             return ()
         column, function = read

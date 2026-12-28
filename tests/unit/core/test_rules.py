@@ -11,9 +11,8 @@ from typing import Any
 import pytest
 import sqlglot
 from pydantic import ValidationError
-from slowquery_detective.core.rules.selective_seq_scan import SelectiveSeqScan
 
-from slowquery_detective.core.ddl import IndexCandidate, render_create_index
+from slowquery_detective.core.ddl import IndexCandidate, IndexKey, render_create_index
 from slowquery_detective.core.rules import default_rules, run_rules
 from slowquery_detective.core.rules.base import (
     RuleContext,
@@ -23,6 +22,7 @@ from slowquery_detective.core.rules.base import (
     Suggestion,
 )
 from slowquery_detective.core.rules.function_in_where import FunctionInWhere
+from slowquery_detective.core.rules.selective_seq_scan import SelectiveSeqScan
 from tests.rule_contexts import candidate, context, function, index, node, relation, scan
 
 
@@ -183,9 +183,11 @@ def test_RU_09_an_existing_index_covers_a_candidate(existing: Any, covered: bool
         ("lower(((a)::character varying(20))::text)", "lower(a)"),
         ("date(a::timestamp without time zone)", "date(a)"),
         ('lower("Email"::text)', "lower(Email)"),
+        ('"a::int (b)"', IndexKey(column="a::int (b)")),
+        ('lower("a::b"::"My Type")', "lower(a::b)"),
     ],
 )
-def test_RU_09_index_definitions_compare_without_casts_and_quotes(text: str, key: str) -> None:
+def test_RU_09_index_definitions_compare_without_casts_and_quotes(text: str, key: Any) -> None:
     ctx = context("SELECT 1", node(), relation("t", index(text)))
     assert indexes(run(Fixed("r", suggestion("r", candidate("t", key))), ctx=ctx)) == []
 

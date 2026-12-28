@@ -46,10 +46,12 @@ RECORDED = Path(__file__).resolve().parents[1] / "fixtures" / "lab_plans.json"
 
 @pytest.fixture()
 async def conn(lab_dsn: str) -> AsyncIterator[AsyncConnection]:
-    engine = create_async_engine(lab_dsn.replace("postgresql://", "postgresql+asyncpg://"))
+    """Autocommit: an open transaction here would block CREATE INDEX CONCURRENTLY for ever."""
+    engine = create_async_engine(
+        lab_dsn.replace("postgresql://", "postgresql+asyncpg://"), isolation_level="AUTOCOMMIT"
+    )
     async with engine.connect() as connection:
         yield connection
-        await connection.rollback()
     await engine.dispose()
 
 
@@ -183,7 +185,7 @@ async def test_RU_15_an_existing_index_is_not_suggested_again(
 ) -> None:
     await apply(lab, LAB_1)
     for setting in ("enable_indexscan", "enable_bitmapscan", "enable_indexonlyscan"):
-        await conn.exec_driver_sql(f"SET LOCAL {setting} = off")
+        await conn.exec_driver_sql(f"SET {setting} = off")
     advice = await advise(conn, LAB_1_SQL, EMAIL)
     assert advice.ctx.plan is not None
     assert advice.ctx.plan.node_type in ("Seq Scan", "Gather")
@@ -305,8 +307,8 @@ async def test_DDL_10_only_a_valid_full_index_covers_a_candidate(
         "CREATE TABLE scratch.items AS SELECT g AS id, (g % 5000)::text AS sku, g % 7 AS shelf "
         "FROM generate_series(1, 50000) g; ANALYZE scratch.items"
     )
-    await conn.exec_driver_sql("SET LOCAL enable_indexscan = off")
-    await conn.exec_driver_sql("SET LOCAL enable_bitmapscan = off")
+    await conn.exec_driver_sql("SET enable_indexscan = off")
+    await conn.exec_driver_sql("SET enable_bitmapscan = off")
     sql, wanted = (
         "SELECT id FROM scratch.items WHERE sku = $1",
         candidate("items", "sku", schema="scratch"),

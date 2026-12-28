@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from testcontainers.community.postgres import PostgresContainer
 
 from slowquery_detective.core.fingerprint import fingerprint
-from slowquery_detective.core.rules import run_rules
+from slowquery_detective.core.rules import default_rules
 from slowquery_detective.explain import ExplainJob, ExplainOptions, ExplainWorker
 from slowquery_detective.store import InMemoryStoreWriter
 
@@ -78,7 +78,7 @@ def job(fid: str, canonical: str, statement: str, parameters: Any) -> ExplainJob
 
 
 def worker(engine: AsyncEngine, store: InMemoryStoreWriter, **options: Any) -> ExplainWorker:
-    return ExplainWorker(engine, store, run_rules, None, options=ExplainOptions(**options))
+    return ExplainWorker(engine, store, default_rules(), None, options=ExplainOptions(**options))
 
 
 async def test_07_28_explicitly_cast_uuid_parameter_is_explained(engine: AsyncEngine) -> None:

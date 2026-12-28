@@ -125,7 +125,8 @@ async def drop_lab_indexes(conn: asyncpg.Connection) -> None:
 @pytest.fixture()
 async def lab(lab_dsn: str) -> AsyncIterator[asyncpg.Connection]:
     """A connection to the lab database; the test's indexes are dropped after it."""
-    conn = await asyncpg.connect(lab_dsn)
+    # A lock that never comes must fail the test, not hang the run.
+    conn = await asyncpg.connect(lab_dsn, server_settings={"lock_timeout": "20s"})
     try:
         yield conn
     finally:

@@ -16,7 +16,7 @@ import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import InMemoryStoreWriter, install
 from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.core.fingerprint import fingerprint
-from slowquery_detective.core.rules import run_rules
+from slowquery_detective.core.rules import default_rules
 from slowquery_detective.explain import ExplainJob, ExplainWorker
 from slowquery_detective.hooks import Observation
 from slowquery_detective.recorder import Batch, Recorder
@@ -214,7 +214,7 @@ async def test_21_sweep_at_start_then_only_after_activity_and_at_most_hourly(
         store=store,
         recorder=Recorder(threshold_ms=100.0, clock=lambda: clock[0]),
         buffer=RingBuffer(),
-        worker=ExplainWorker(engine, store, run_rules, None),
+        worker=ExplainWorker(engine, store, default_rules(), None),
         retention_s=3_600,
         clock=lambda: clock[0],
     )
@@ -263,7 +263,7 @@ def _direct_runtime(engine: AsyncEngine, store: InMemoryStoreWriter, **kw: float
         store=store,
         recorder=Recorder(threshold_ms=100.0),
         buffer=RingBuffer(),
-        worker=ExplainWorker(engine, store, run_rules, None),
+        worker=ExplainWorker(engine, store, default_rules(), None),
         retention_s=3_600,
         **kw,
     )

@@ -35,8 +35,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 from sqlglot import exp
 
+from slowquery_detective.catalog_lookup import CatalogLookup
+from slowquery_detective.core.catalog import CatalogFacts
 from slowquery_detective.core.fingerprint import Fingerprint, is_explainable, quiet_parse
-from slowquery_detective.core.rules.base import Suggestion
+from slowquery_detective.core.plan import PlanNode, PlanParseError, parse_plan
+from slowquery_detective.core.rules import run_rules
+from slowquery_detective.core.rules.base import Rule, RuleContext, RuleSettings, Suggestion
 from slowquery_detective.core.scrub import scrub_plan
 from slowquery_detective.pg_store import connect_args_for
 from slowquery_detective.store import StoreWriter
@@ -124,16 +128,6 @@ def is_read_only_sql(canonical_sql: str, dialect: str = "postgres") -> bool:
         if tree.find(write_type) is not None:
             return False
     return isinstance(tree, _READ_EXPRESSIONS)
-
-
-class RulesCallable(Protocol):
-    def __call__(
-        self,
-        plan: dict[str, Any],
-        canonical_sql: str,
-        *,
-        fingerprint_id: str,
-    ) -> list[Suggestion]: ...
 
 
 class ExplainerCallable(Protocol):
@@ -261,16 +255,17 @@ def _driver_parameters(parameters: Any) -> Any:
     return None
 
 
-def _plan_from(raw: Any) -> dict[str, Any] | None:
-    """The top-level plan object from an ``EXPLAIN (FORMAT JSON)`` result."""
+def _read_plan(raw: object) -> tuple[PlanNode, dict[str, Any]]:
+    """The typed plan the rules read, and the scrubbed JSON object the store keeps."""
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
-        except json.JSONDecodeError:
-            return None
-    if isinstance(raw, list):
-        raw = raw[0] if raw else None
-    return raw if isinstance(raw, dict) else None
+        except ValueError:
+            raise PlanParseError("the plan is not JSON") from None
+    plan = parse_plan(raw)
+    top = raw[0] if isinstance(raw, list) else raw
+    assert isinstance(top, dict)  # parse_plan() accepted it
+    return plan, scrub_plan(top)
 
 
 class ExplainWorker:
@@ -280,10 +275,12 @@ class ExplainWorker:
         self,
         host: AsyncEngine,
         store: StoreWriter,
-        rules: RulesCallable,
+        rules: Sequence[Rule],
         explainer: ExplainerCallable | None,
         *,
         options: ExplainOptions | None = None,
+        rule_settings: RuleSettings | None = None,
+        catalog: CatalogLookup | None = None,
         engine_factory: Callable[[AsyncEngine, str | None], AsyncEngine] = _private_engine,
         now: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], datetime] = _utcnow,
@@ -301,7 +298,9 @@ class ExplainWorker:
         self._engine_factory = engine_factory
         self._engine: AsyncEngine | None = None
         self._store = store
-        self._rules = rules
+        self._rules = tuple(rules)
+        self._rule_settings = rule_settings or RuleSettings()
+        self._catalog = catalog or CatalogLookup(now=now)
         self._explainer = explainer
         self._now = now
         self._wall_clock = wall_clock
@@ -532,7 +531,7 @@ class ExplainWorker:
                 _LOG.error("slowquery.worker.explainer_error", exc_info=True)
                 extra = None
             if extra is not None:
-                suggestions = [extra]
+                suggestions = (extra,)
 
         self._cool_down(fp.id)
         try:
@@ -548,7 +547,7 @@ class ExplainWorker:
 
     async def _explain(
         self, job: ExplainJob
-    ) -> tuple[dict[str, Any], float | None, list[Suggestion]]:
+    ) -> tuple[dict[str, Any], float | None, tuple[Suggestion, ...]]:
         """Run the job's transaction. Returns the scrubbed plan, its cost and the suggestions.
 
         Raises :class:`_JobError` for every way a job can end without a plan.
@@ -572,8 +571,12 @@ class ExplainWorker:
                         },
                     )
                     raw = await self._plan(conn, job)
-                    # Off the event loop: a plan and its rules can take a while (H3).
-                    advice = await asyncio.to_thread(self._advise, raw, job.fingerprint)
+                    # Parsing, scrubbing and the rules run off the event loop (H3).
+                    plan, stored = await asyncio.to_thread(_read_plan, raw)
+                    facts = await self._catalog.facts(conn, plan, job.fingerprint.query)
+                    suggestions = await asyncio.to_thread(
+                        self._advise, job.fingerprint, plan, facts
+                    )
                     await conn.rollback()
                 except asyncio.CancelledError:
                     # The server may still be busy with the statement: drop the connection.
@@ -581,7 +584,7 @@ class ExplainWorker:
                     raise
         except Exception as exc:
             raise _failure(exc, connected=connected) from None
-        return advice
+        return stored, plan.total_cost, suggestions
 
     async def _plan(self, conn: AsyncConnection, job: ExplainJob) -> object:
         """Ask the planner. ``conn`` is inside the job's transaction."""
@@ -590,20 +593,28 @@ class ExplainWorker:
         return result.scalar_one()
 
     def _advise(
-        self, raw: object, fp: Fingerprint
-    ) -> tuple[dict[str, Any], float | None, list[Suggestion]]:
-        """Scrub the plan and run the rules on it. Pure CPU work, called in a thread."""
-        plan = _plan_from(raw)
-        if plan is None:
-            raise ValueError("EXPLAIN returned no plan")
-        try:
-            suggestions = self._rules(plan, fp.canonical_sql, fingerprint_id=fp.id)
-        except Exception:
-            _LOG.error("slowquery.worker.rules_error", exc_info=True)
-            suggestions = []
-        root = plan.get("Plan")
-        cost = float(root.get("Total Cost") or 0.0) if isinstance(root, dict) else None
-        return scrub_plan(plan), cost, suggestions
+        self, fp: Fingerprint, plan: PlanNode, facts: CatalogFacts
+    ) -> tuple[Suggestion, ...]:
+        """Run the rules. Pure CPU work, called in a thread."""
+        result = run_rules(
+            RuleContext(
+                fingerprint_id=fp.id,
+                canonical_sql=fp.canonical_sql,
+                kind=fp.kind,
+                query=fp.query,
+                plan=plan,
+                catalog=facts,
+                request_calls=None,
+                settings=self._rule_settings,
+            ),
+            self._rules,
+        )
+        for failure in result.failures:
+            _LOG.warning(
+                "slowquery_detective.rules.failure",
+                extra={"rule_name": failure.rule_name, "error": failure.error},
+            )
+        return result.suggestions
 
 
 def _running_on(loop: asyncio.AbstractEventLoop) -> bool:

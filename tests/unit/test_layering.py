@@ -65,6 +65,10 @@ CORE_ALL = [
     "QueryRow",
     "RelationFacts",
     "Rule",
+    "RuleContext",
+    "RuleFailure",
+    "RuleResult",
+    "RuleSettings",
     "SampleOut",
     "StatementKind",
     "Suggestion",
@@ -73,6 +77,7 @@ CORE_ALL = [
     "SuggestionSource",
     "TableRef",
     "check_create_index",
+    "default_rules",
     "fingerprint",
     "index_name",
     "parse_plan",
@@ -122,8 +127,11 @@ def test_API_01_root_and_core_work_with_fastapi_httpx_blocked() -> None:
         import slowquery_detective
         import slowquery_detective.core as core
         fp = core.fingerprint("SELECT 1")
-        plan = {"Plan": {"Node Type": "Result"}}
-        assert isinstance(core.run_rules(plan, fp.canonical_sql, fingerprint_id=fp.id), list)
+        ctx = core.RuleContext(
+            fingerprint_id=fp.id, canonical_sql=fp.canonical_sql, kind=fp.kind, query=fp.query,
+            plan=None, catalog=core.CatalogFacts(), request_calls=None, settings=core.RuleSettings(),
+        )
+        assert core.run_rules(ctx) == core.RuleResult(suggestions=(), failures=())
         for name in ("fastapi", "starlette", "httpx"):
             assert name not in sys.modules, name
         print("ok")

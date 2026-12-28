@@ -32,10 +32,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 import slowquery_detective.explain as explain_module
 from slowquery_detective import install
 from slowquery_detective.core.fingerprint import fingerprint
-from slowquery_detective.core.rules.base import Suggestion
+from slowquery_detective.core.rules.base import RuleContext, Suggestion
 from slowquery_detective.explain import OUTCOMES, ExplainJob, ExplainOptions, ExplainWorker
 from slowquery_detective.pg_store import connect_args_for
 from slowquery_detective.store import InMemoryStoreWriter
+from tests.rule_contexts import candidate
 
 FID = "abcdef0123456789"
 CANONICAL = "select * from orders where user_id = ?"
@@ -58,6 +59,13 @@ SEQ_PLAN: dict[str, Any] = {
 # ---------------------------------------------------------------------------
 # Fakes
 # ---------------------------------------------------------------------------
+
+
+class EmptyResult:
+    """What a catalog query gives for a relation that does not exist."""
+
+    def one_or_none(self) -> None:
+        return None
 
 
 class FakeEngine:
@@ -98,8 +106,9 @@ class FakeEngine:
         async def __aexit__(self, *_: object) -> None:
             return None
 
-        async def execute(self, statement: Any, parameters: Any = None) -> None:
+        async def execute(self, statement: Any, parameters: Any = None) -> Any:
             self.engine.setup.append(str(statement))
+            return EmptyResult()
 
         async def rollback(self) -> None:
             self.engine.setup.append("ROLLBACK")
@@ -151,31 +160,29 @@ class SpyStore(InMemoryStoreWriter):
 def suggestion() -> Suggestion:
     return Suggestion(
         kind="index",
-        sql="CREATE INDEX IF NOT EXISTS ix_orders_user_id ON orders(user_id);",
+        index=candidate("orders", "user_id"),
         rationale="seq scan on 50k rows",
         confidence=0.9,
         source="rules",
-        rule_name="seq_scan_large_table",
+        rule_name="selective_seq_scan",
     )
 
 
 class RulesSpy:
+    """One rule that records what it is asked and returns canned advice."""
+
+    name = "rules_spy"
+
     def __init__(self, result: list[Suggestion] | None = None, error: bool = False) -> None:
         self.result = result if result is not None else [suggestion()]
         self.error = error
-        self.calls: list[tuple[dict[str, Any], str, str]] = []
+        self.calls: list[RuleContext] = []
 
-    def __call__(
-        self,
-        plan: dict[str, Any],
-        canonical_sql: str,
-        *,
-        fingerprint_id: str,
-    ) -> list[Suggestion]:
-        self.calls.append((plan, canonical_sql, fingerprint_id))
+    def apply(self, ctx: RuleContext) -> Suggestion | None:
+        self.calls.append(ctx)
         if self.error:
             raise RuntimeError("rule crashed")
-        return list(self.result)
+        return self.result[0] if self.result else None
 
 
 class ExplainerSpy:
@@ -215,7 +222,7 @@ HOST = create_async_engine("postgresql+asyncpg://u:pw-secret@127.0.0.1:1/db")
 def worker(
     engine: FakeEngine | None = None,
     store: InMemoryStoreWriter | None = None,
-    rules: Callable[..., list[Suggestion]] | None = None,
+    rules: RulesSpy | None = None,
     explainer: ExplainerSpy | None = None,
     *,
     now: Callable[[], float] = time.monotonic,
@@ -226,7 +233,7 @@ def worker(
     return ExplainWorker(
         host,
         store or SpyStore(),
-        rules or RulesSpy(),
+        [rules or RulesSpy()],
         explainer,
         options=ExplainOptions(**options),
         engine_factory=lambda _host, _url: cast(AsyncEngine, fake),
@@ -290,13 +297,16 @@ async def test_07_33_rules_see_the_unscrubbed_plan_and_the_fingerprint() -> None
     w = worker(rules=rules)
     w.submit(job())
     await w.process_pending()
-    ((plan, sql, fid),) = rules.calls
-    assert plan["Plan"]["Filter"] == f"(note = '{SECRET}'::text)"
-    assert (sql, fid) == (CANONICAL, FID)
+    (ctx,) = rules.calls
+    assert ctx.plan is not None
+    assert ctx.plan.filter == f"(note = '{SECRET}'::text)"
+    assert (ctx.canonical_sql, ctx.fingerprint_id, ctx.kind) == (CANONICAL, FID, "select")
+    assert ctx.query is not None
+    assert ctx.request_calls is None
 
 
 async def test_04_07_30_llm_gets_the_scrubbed_plan_when_rules_are_empty() -> None:
-    llm_suggestion = suggestion().model_copy(update={"source": "llm", "rule_name": None})
+    llm_suggestion = suggestion().model_copy(update={"source": "llm", "rule_name": "llm_fallback"})
     explainer = ExplainerSpy(result=llm_suggestion)
     store = SpyStore()
     w = worker(store=store, rules=RulesSpy([]), explainer=explainer)
@@ -774,7 +784,7 @@ def built(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
 
 
 def real_worker(host: AsyncEngine = HOST, **options: Any) -> ExplainWorker:
-    return ExplainWorker(host, SpyStore(), RulesSpy([]), None, options=ExplainOptions(**options))
+    return ExplainWorker(host, SpyStore(), [RulesSpy([])], None, options=ExplainOptions(**options))
 
 
 async def test_EX_08_without_a_url_explain_connects_as_the_host_does(
@@ -894,7 +904,7 @@ async def test_PV_16_a_password_reaches_no_record_and_no_repr(
 ) -> None:
     dead = "postgresql://u:pw-secret@127.0.0.1:1/db"
     options = ExplainOptions(url=dead)
-    w = ExplainWorker(HOST, SpyStore(), RulesSpy([]), None, options=options)
+    w = ExplainWorker(HOST, SpyStore(), [RulesSpy([])], None, options=options)
     app = FastAPI()
     host = create_async_engine(dead.replace("postgresql:", "postgresql+asyncpg:"))
     install(app, host, service="dead", store_url=dead)

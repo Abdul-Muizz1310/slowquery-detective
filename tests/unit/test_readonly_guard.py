@@ -113,15 +113,11 @@ def _worker(engine: _SpyEngine) -> ExplainWorker:
     return ExplainWorker(
         create_async_engine("postgresql+asyncpg://u:p@127.0.0.1:1/db"),
         InMemoryStoreWriter(),
-        _no_rules,
+        [],
         None,
         engine_factory=lambda _host, _url: cast(AsyncEngine, engine),
         now=lambda: 0.0,
     )
-
-
-def _no_rules(*_a: Any, **_k: Any) -> list[Any]:
-    return []
 
 
 def _job(fid: str, canonical: str) -> ExplainJob:

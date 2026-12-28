@@ -51,8 +51,11 @@ from typing import NamedTuple
 from sqlalchemy import create_engine
 
 from slowquery_detective.buffer import RingBuffer
+from slowquery_detective.core.catalog import CatalogFacts, ColumnFacts, RelationFacts
 from slowquery_detective.core.fingerprint import fingerprint, fingerprint_uncached
-from slowquery_detective.core.rules.base import run_rules
+from slowquery_detective.core.plan import parse_plan
+from slowquery_detective.core.rules import default_rules, run_rules
+from slowquery_detective.core.rules.base import RuleContext, RuleSettings
 from slowquery_detective.explain import ExplainWorker
 from slowquery_detective.hooks import attach
 from slowquery_detective.recorder import Recorder
@@ -70,15 +73,42 @@ QUERIES = {
     "parse_fallback": "SELECT * FROM t WHERE x = 'a' AND }}}broken sql(((",
 }
 
-_SEQ_SCAN_PLAN = {
-    "Plan": {
-        "Node Type": "Seq Scan",
-        "Relation Name": "orders",
-        "Plan Rows": 1_000_000,
-        "Total Cost": 14209.0,
-        "Output": ["id", "user_id", "total", "created_at"],
-    }
-}
+_RULE_FP = fingerprint("SELECT * FROM public.orders WHERE user_id = 42")
+_RULE_CONTEXT = RuleContext(
+    fingerprint_id=_RULE_FP.id,
+    canonical_sql=_RULE_FP.canonical_sql,
+    kind=_RULE_FP.kind,
+    query=_RULE_FP.query,
+    plan=parse_plan(
+        {
+            "Plan": {
+                "Node Type": "Seq Scan",
+                "Schema": "public",
+                "Relation Name": "orders",
+                "Alias": "orders",
+                "Startup Cost": 0.0,
+                "Total Cost": 14209.0,
+                "Plan Rows": 20,
+                "Plan Width": 32,
+                "Filter": "(user_id = 42)",
+            }
+        }
+    ),
+    catalog=CatalogFacts(
+        relations=(
+            RelationFacts(
+                schema_name="public",
+                name="orders",
+                reltuples=1_000_000,
+                relpages=9_000,
+                columns=(ColumnFacts(name="user_id", type="integer", n_distinct=50_000),),
+                indexes=(),
+            ),
+        )
+    ),
+    request_calls=None,
+    settings=RuleSettings(),
+)
 
 # Samples pre-loaded into the percentile window: the buffer's default per-key
 # cap, i.e. the worst case the sort path ever sees.
@@ -153,7 +183,7 @@ def _listener_runtime() -> tuple[Runtime, Callable[[], None]]:
         store=store,
         recorder=Recorder(threshold_ms=1e9),
         buffer=buffer,
-        worker=ExplainWorker(engine, store, run_rules, None),
+        worker=ExplainWorker(engine, store, default_rules(), None),
         retention_s=3_600,
     )
     attach(engine, buffer, on_record=runtime.observe)
@@ -207,13 +237,8 @@ def build_cases() -> list[BenchCase]:
 
     cases.append(
         BenchCase(
-            name="run_rules:6_rules",
-            fn=lambda: run_rules(
-                _SEQ_SCAN_PLAN,
-                "select * from orders where user_id = ?",
-                fingerprint_id="fp",
-                recent_call_count=0,
-            ),
+            name="run_rules:default_rules",
+            fn=lambda: run_rules(_RULE_CONTEXT),
             iterations=50_000,
             batch=100,
         )

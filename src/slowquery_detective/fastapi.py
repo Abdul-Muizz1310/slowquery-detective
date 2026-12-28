@@ -42,7 +42,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import slowquery_detective.hooks as hooks
 from slowquery_detective.buffer import RingBuffer
-from slowquery_detective.core import run_rules
+from slowquery_detective.core import default_rules
 from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.core.schemas import QueryDetail, QueryRow
 from slowquery_detective.explain import ExplainerCallable, ExplainWorker
@@ -288,7 +288,7 @@ def install(
 
     buffer = RingBuffer()
     explainer, llm_client = _llm(enable_llm, llm_config)
-    worker = ExplainWorker(engine, chosen, run_rules, explainer)
+    worker = ExplainWorker(engine, chosen, default_rules(), explainer)
 
     def _on_start() -> None:
         # A lifespan that ran before detached the hooks and closed the client.

@@ -1,12 +1,42 @@
-"""Rules engine — see ``docs/specs/03-rules.md``.
+"""The rules engine (spec 08, sections 8.4 and 8.5).
 
-Public exports for the six-rule pipeline. The rule classes themselves live
-in sibling modules and are assembled into the ``ALL_RULES`` tuple by
-``rules/base.py``.
+``base`` holds the rule API and the engine, ``compose`` builds index
+candidates, and each other module holds one rule.
 """
 
 from __future__ import annotations
 
-from slowquery_detective.core.rules.base import ALL_RULES, Rule, Suggestion, run_rules
+from collections.abc import Sequence
 
-__all__ = ["ALL_RULES", "Rule", "Suggestion", "run_rules"]
+from slowquery_detective.core.rules.base import (
+    Rule,
+    RuleContext,
+    RuleFailure,
+    RuleResult,
+    RuleSettings,
+    Suggestion,
+    apply_rules,
+)
+from slowquery_detective.core.rules.function_in_where import FunctionInWhere
+from slowquery_detective.core.rules.selective_seq_scan import SelectiveSeqScan
+
+__all__ = [
+    "Rule",
+    "RuleContext",
+    "RuleFailure",
+    "RuleResult",
+    "RuleSettings",
+    "Suggestion",
+    "default_rules",
+    "run_rules",
+]
+
+
+def default_rules() -> tuple[Rule, ...]:
+    """New instances of the library's rules, in a fixed order."""
+    return (SelectiveSeqScan(), FunctionInWhere())
+
+
+def run_rules(ctx: RuleContext, rules: Sequence[Rule] | None = None) -> RuleResult:
+    """Run ``rules``, or :func:`default_rules`, on one statement. Pure; never raises for a rule."""
+    return apply_rules(ctx, default_rules() if rules is None else rules)

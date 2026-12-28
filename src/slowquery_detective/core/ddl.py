@@ -12,10 +12,11 @@ import re
 from typing import Annotated, Final
 
 import sqlglot
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlglot import exp
 
 from slowquery_detective.core.fingerprint import quiet_parse
+from slowquery_detective.core.query import column_of
 
 MAX_NAME_BYTES: Final = 63  # NAMEDATALEN - 1
 _CUT_NAME_BYTES: Final = 54  # leaves room for "_" and 8 hex characters
@@ -109,8 +110,8 @@ def render_hypothetical_index(candidate: IndexCandidate) -> str:
     return f"CREATE INDEX ON {_target(candidate)}"
 
 
-def check_create_index(sql: str, candidate: IndexCandidate) -> None:
-    """Raise :class:`DdlCheckError` unless ``sql`` only creates an index on the candidate's table."""
+def _parse_one_index(sql: str) -> exp.Create:
+    """Parse ``sql`` as exactly one plain ``CREATE INDEX``; raise :class:`DdlCheckError` otherwise."""
     try:
         with quiet_parse():
             statements = sqlglot.parse(sql, read="postgres")
@@ -121,12 +122,51 @@ def check_create_index(sql: str, candidate: IndexCandidate) -> None:
     tree = statements[0]
     if not isinstance(tree, exp.Create) or not isinstance(tree.this, exp.Index):
         raise DdlCheckError("the statement does not create an index")
-    if not tree.args.get("concurrently") or not tree.args.get("exists"):
-        raise DdlCheckError("the statement lacks CONCURRENTLY or IF NOT EXISTS")
     if tree.args.get("unique") or tree.this.args.get("unique"):
         raise DdlCheckError("the index is unique")
     if tree.find(exp.Where) is not None:
         raise DdlCheckError("the index is partial")
+    return tree
+
+
+def read_create_index(sql: str, *, default_schema: str) -> IndexCandidate:
+    """Reduce someone else's ``CREATE INDEX`` to a candidate, so only this module's DDL is ever kept.
+
+    Raises :class:`DdlCheckError` for anything but one plain btree index on one
+    to three columns or one-argument functions of columns.
+    """
+    index = _parse_one_index(sql).this
+    table, params = index.args.get("table"), index.args.get("params")
+    if not isinstance(table, exp.Table) or not isinstance(params, exp.IndexParameters):
+        raise DdlCheckError("the index names no table or no keys")
+    using = params.args.get("using")
+    if params.args.get("include") or (using is not None and using.name.lower() != "btree"):
+        raise DdlCheckError("the index is no plain btree index")
+    keys = []
+    for item in params.args.get("columns") or []:
+        node = item.this if isinstance(item, exp.Ordered) else item
+        while isinstance(node, exp.Paren):
+            node = node.this
+        with quiet_parse():
+            read = column_of(node)
+        if read is None:
+            raise DdlCheckError("an index key is neither a column nor a function of one")
+        keys.append((read[0].name, read[1], bool(item.args.get("desc"))))
+    try:
+        return IndexCandidate(
+            schema_name=table.db or default_schema,
+            table=table.name,
+            keys=tuple(IndexKey(column=c, function=f, descending=d) for c, f, d in keys),
+        )
+    except ValidationError:
+        raise DdlCheckError("the index has names or keys this library does not write") from None
+
+
+def check_create_index(sql: str, candidate: IndexCandidate) -> None:
+    """Raise :class:`DdlCheckError` unless ``sql`` only creates an index on the candidate's table."""
+    tree = _parse_one_index(sql)
+    if not tree.args.get("concurrently") or not tree.args.get("exists"):
+        raise DdlCheckError("the statement lacks CONCURRENTLY or IF NOT EXISTS")
     table = tree.this.args.get("table")
     if not isinstance(table, exp.Table) or (table.catalog, table.db, table.name) != (
         "",

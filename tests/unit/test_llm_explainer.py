@@ -93,7 +93,12 @@ async def test_01_primary_returns_valid_suggestion() -> None:
     assert s.source == "llm"
     assert s.kind == "index"
     assert s.confidence == 0.82
-    assert s.sql is not None and "ix_orders_user_id" in s.sql
+    assert s.rule_name == "llm_fallback"
+    # The model's text is read into a candidate and rendered again: quoted, safe to repeat.
+    assert s.sql == (
+        'CREATE INDEX CONCURRENTLY IF NOT EXISTS "ix_orders_user_id" ON "public"."orders" '
+        'USING btree ("user_id");'
+    )
 
 
 @respx.mock
@@ -226,17 +231,26 @@ async def test_12_kind_unknown_returns_none() -> None:
 
 
 @respx.mock
-async def test_13_destructive_suggestion_stripped_to_null() -> None:
-    respx.post(f"{BASE}/chat/completions").mock(
-        return_value=httpx.Response(
-            200,
-            json=_openrouter_body(suggestion="DROP TABLE users;", confidence=0.9),
+async def test_13_a_reply_that_is_no_plain_index_is_discarded() -> None:
+    for text in (
+        "DROP TABLE users;",
+        "CREATE INDEX ix ON orders(user_id); DROP TABLE orders;",
+        "CREATE UNIQUE INDEX ix ON orders(user_id)",
+    ):
+        respx.post(f"{BASE}/chat/completions").mock(
+            return_value=httpx.Response(200, json=_openrouter_body(suggestion=text, confidence=0.9))
         )
-    )
+        assert await explain(CANONICAL, PLAN, config=_config(), fingerprint_id=FID, now=0.0) is None
+
+
+@respx.mock
+async def test_13_a_rewrite_keeps_its_diagnosis_and_no_sql() -> None:
+    body = _openrouter_body(suggestion="SELECT 1", confidence=0.9, kind="rewrite")
+    respx.post(f"{BASE}/chat/completions").mock(return_value=httpx.Response(200, json=body))
     s = await explain(CANONICAL, PLAN, config=_config(), fingerprint_id=FID, now=0.0)
     assert s is not None
-    assert s.sql is None
-    assert "Seq scan" in s.rationale or s.rationale  # diagnosis preserved
+    assert (s.kind, s.sql, s.index) == ("rewrite", None, None)
+    assert "Seq scan" in s.rationale
 
 
 @respx.mock

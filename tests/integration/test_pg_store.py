@@ -12,7 +12,7 @@ from testcontainers.community.postgres import PostgresContainer
 
 from slowquery_detective.pg_store import PostgresStoreWriter
 from slowquery_detective.store import StoreWriter
-from tests.store_contract import FP_A, SERVICE, StoreContract, batch, suggestion
+from tests.store_contract import FP_A, INDEX, SERVICE, StoreContract, batch, suggestion
 
 pytestmark = pytest.mark.integration
 
@@ -109,8 +109,7 @@ async def test_39_unique_constraint_holds_against_direct_duplicates(
 ) -> None:
     store = PostgresStoreWriter(asyncpg_url(pg))
     await store.start()
-    ddl = "CREATE INDEX IF NOT EXISTS ix_a_id ON a(id);"
-    await asyncio.gather(*(store.insert_suggestions(FP_A, [suggestion(ddl)]) for _ in range(5)))
+    await asyncio.gather(*(store.insert_suggestions(FP_A, [suggestion(INDEX)]) for _ in range(5)))
     async with admin.connect() as conn:
         n = (await conn.execute(text("SELECT count(*) FROM slowquery.suggestions"))).scalar_one()
     await store.close()

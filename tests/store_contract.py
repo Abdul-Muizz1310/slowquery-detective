@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
+from slowquery_detective.core.ddl import IndexCandidate, IndexKey, render_create_index
 from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.recorder import Batch, Recorder
 from slowquery_detective.store import StoreWriter
@@ -58,14 +59,19 @@ def with_percentiles(b: Batch, fp: str, p50: float, p95: float, p99: float) -> B
     return replace(b, fingerprints=fps)
 
 
-def suggestion(sql: str | None, kind: str = "index", source: str = "rules") -> Suggestion:
+INDEX = IndexCandidate(schema_name="public", table="a", keys=(IndexKey(column="id"),))
+
+
+def suggestion(
+    index: IndexCandidate | None, kind: str = "index", source: str = "rules"
+) -> Suggestion:
     return Suggestion(
         kind=kind,  # type: ignore[arg-type]
-        sql=sql,
+        index=index,
         rationale="seq scan on a",
         confidence=0.9,
         source=source,  # type: ignore[arg-type]
-        rule_name="seq_scan_large_table" if source == "rules" else None,
+        rule_name="selective_seq_scan" if source == "rules" else "llm_fallback",
     )
 
 
@@ -185,20 +191,20 @@ class StoreContract:
     async def test_39_suggestions_are_unique_per_fingerprint_kind_sql(
         self, store: StoreWriter
     ) -> None:
-        ddl = "CREATE INDEX IF NOT EXISTS ix_a_id ON a(id);"
+        ddl = render_create_index(INDEX)
         await store.write_batch(SERVICE, batch([(FP_A, 1.0, None)]))
-        await store.insert_suggestions(FP_A, [suggestion(ddl), suggestion(ddl)])
-        await store.insert_suggestions(FP_A, [suggestion(ddl)])
+        await store.insert_suggestions(FP_A, [suggestion(INDEX), suggestion(INDEX)])
+        await store.insert_suggestions(FP_A, [suggestion(INDEX)])
         await store.insert_suggestions(FP_A, [suggestion(None, kind="rewrite", source="llm")])
         await store.insert_suggestions(FP_A, [suggestion(None, kind="rewrite", source="llm")])
-        await store.insert_suggestions(FP_A, [suggestion(ddl, kind="partition")])
+        await store.insert_suggestions(FP_A, [suggestion(None, kind="partition")])
         await store.insert_suggestions(FP_A, [])
         row = (await store.list_queries(SERVICE, since=None, limit=50))[0]
         got = [(s.kind, s.source, s.sql) for s in row.suggestions]
         assert got == [
             ("index", "rules", ddl),
             ("rewrite", "llm", None),
-            ("partition", "rules", ddl),
+            ("partition", "rules", None),
         ]
         assert all(s.applied_at is None for s in row.suggestions)
         assert row.suggestions[0].rationale == "seq scan on a"
@@ -230,16 +236,14 @@ class StoreContract:
             (FP_A, 200.0 + i, "R1" if i % 2 else None) for i in range(25)
         ]
         await store.write_batch(SERVICE, batch(observations, threshold_ms=100.0))
-        await store.insert_suggestions(
-            FP_A, [suggestion("CREATE INDEX IF NOT EXISTS ix_a ON a(id)")]
-        )
+        await store.insert_suggestions(FP_A, [suggestion(INDEX)])
         detail = await store.get_query(SERVICE, FP_A)
         assert detail is not None
         assert detail.canonical_sql == SQL[FP_A]
         assert detail.fingerprint.id == FP_A
         assert detail.fingerprint.call_count == 25
         assert detail.explain_plan is None
-        assert [s.sql for s in detail.suggestions] == ["CREATE INDEX IF NOT EXISTS ix_a ON a(id)"]
+        assert [s.sql for s in detail.suggestions] == [render_create_index(INDEX)]
         assert detail.fingerprint.suggestions == detail.suggestions
         samples = detail.recent_samples
         assert len(samples) == 20

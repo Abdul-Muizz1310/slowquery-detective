@@ -17,6 +17,7 @@ from slowquery_detective.core.ddl import (
     check_create_index,
     index_name,
     quote_ident,
+    read_create_index,
     render_create_index,
     render_hypothetical_index,
 )
@@ -162,3 +163,42 @@ def test_DDL_11_emitted_sql_only_creates_an_index(which: IndexCandidate) -> None
     [tree] = sqlglot.parse(sql, read="postgres")
     assert isinstance(tree, exp.Create)
     assert tree.find(*FORBIDDEN) is None
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("CREATE INDEX ix ON orders(user_id);", candidate("orders", "user_id", schema="public")),
+        (
+            'create index concurrently if not exists "I" on lab."Orders" using btree ("User", id)',
+            candidate("Orders", "User", "id", schema="lab"),
+        ),
+        ("CREATE INDEX ON t (a DESC)", candidate("t", "a", schema="public", descending=True)),
+        ("CREATE INDEX ON t ((lower(a)))", candidate("t", "a", schema="public", function="lower")),
+        ("CREATE INDEX ON t (lower(a))", candidate("t", "a", schema="public", function="lower")),
+    ],
+)
+def test_read_create_index_reduces_foreign_ddl(sql: str, expected: IndexCandidate) -> None:
+    assert read_create_index(sql, default_schema="public") == expected
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DROP TABLE t",
+        "CREATE INDEX ix ON t (a); DROP TABLE t",
+        "CREATE UNIQUE INDEX ix ON t (a)",
+        "CREATE INDEX ix ON t (a) WHERE a > 1",
+        "CREATE INDEX ix ON t (a) INCLUDE (b)",
+        "CREATE INDEX ix ON t USING hash (a)",
+        "CREATE INDEX ix ON t USING gin (a)",
+        "CREATE INDEX ix ON t (a, b, c, d)",
+        "CREATE INDEX ix ON t (a, a)",
+        "CREATE INDEX ix ON t ((a || 'x'))",
+        "CREATE INDEX ix ON t (left(a, 3))",
+        "not sql at all",
+    ],
+)
+def test_read_create_index_rejects_every_other_form(sql: str) -> None:
+    with pytest.raises(DdlCheckError):
+        read_create_index(sql, default_schema="public")

@@ -31,12 +31,16 @@ from slowquery_detective.core.fingerprint import (
 )
 from slowquery_detective.core.plan import PlanNode, PlanParseError, parse_plan
 from slowquery_detective.core.query import ColumnRef, OrderKey, ParsedQuery, Predicate, TableRef
+from slowquery_detective.core.rules import default_rules, run_rules
 from slowquery_detective.core.rules.base import (
     Rule,
+    RuleContext,
+    RuleFailure,
+    RuleResult,
+    RuleSettings,
     Suggestion,
     SuggestionKind,
     SuggestionSource,
-    run_rules,
 )
 from slowquery_detective.core.schemas import (
     ExplainPlanOut,
@@ -70,6 +74,10 @@ __all__ = [
     "QueryRow",
     "RelationFacts",
     "Rule",
+    "RuleContext",
+    "RuleFailure",
+    "RuleResult",
+    "RuleSettings",
     "SampleOut",
     "StatementKind",
     "Suggestion",
@@ -78,6 +86,7 @@ __all__ = [
     "SuggestionSource",
     "TableRef",
     "check_create_index",
+    "default_rules",
     "fingerprint",
     "index_name",
     "parse_plan",
