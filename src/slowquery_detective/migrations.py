@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from slowquery_detective.errors import StoreSchemaTooNewError
 
 LATEST: Final = 2
-_LOCK_KEY: Final = 0x736C6F77  # "slow" in ASCII, as in 0.2
+LOCK_KEY: Final = 0x736C6F77  # "slow" in ASCII, as in 0.2
 
 # Not to_regclass(): it may answer from the backend's catalog cache, which waiting for an
 # advisory lock does not refresh. A query on the catalog itself sees every commit.
@@ -101,10 +101,11 @@ _VERSION_1: Final[tuple[str, ...]] = (
 
 # Plans and suggestions gain a service and are recreated empty: version 1's hold scheme 1 ids,
 # which this version never writes again.
+# IF NOT EXISTS: a version 2 store whose version table is gone runs this again.
 _VERSION_2: Final[tuple[str, ...]] = (
-    "ALTER TABLE slowquery.query_fingerprints ADD COLUMN scheme smallint NOT NULL DEFAULT 1"
+    "ALTER TABLE slowquery.query_fingerprints ADD COLUMN IF NOT EXISTS scheme smallint NOT NULL DEFAULT 1"
     " CONSTRAINT ck_query_fingerprints_scheme CHECK (scheme IN (1, 2))",
-    "ALTER TABLE slowquery.query_fingerprints ADD COLUMN statement_kind text"
+    "ALTER TABLE slowquery.query_fingerprints ADD COLUMN IF NOT EXISTS statement_kind text"
     " CONSTRAINT ck_query_fingerprints_kind"
     " CHECK (statement_kind IN ('select', 'insert', 'update', 'delete', 'merge', 'utility'))",
     "DROP TABLE slowquery.explain_plans",
@@ -183,7 +184,7 @@ async def migrate(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         if _check(await read_version(conn)) == LATEST:
             return
-        await conn.execute(_LOCK, {"key": _LOCK_KEY})
+        await conn.execute(_LOCK, {"key": LOCK_KEY})
         # Another process may have migrated while this one waited.
         for statements in MIGRATIONS[_check(await read_version(conn)) :]:
             for statement in statements:

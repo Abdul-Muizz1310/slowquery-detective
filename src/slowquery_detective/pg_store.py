@@ -15,6 +15,7 @@ constant pieces below.
 from __future__ import annotations
 
 import json
+import zlib
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -36,7 +37,7 @@ from slowquery_detective.core.schemas import (
 )
 from slowquery_detective.core.verdict import Finding
 from slowquery_detective.errors import StoreSchemaTooNewError
-from slowquery_detective.migrations import migrate, read_version
+from slowquery_detective.migrations import LOCK_KEY, migrate, read_version
 from slowquery_detective.recorder import Batch
 from slowquery_detective.store import (
     RECENT_SAMPLES,
@@ -92,6 +93,7 @@ ON CONFLICT (service, fingerprint_id) DO UPDATE SET
     plan_json = EXCLUDED.plan_json, cost = EXCLUDED.cost, captured_at = EXCLUDED.captured_at
 WHERE EXCLUDED.captured_at >= p.captured_at
 """)
+_LOCK_ADVICE = text(f"SELECT pg_advisory_xact_lock({LOCK_KEY}, :key)")
 _CLEAR_PLAN_SUGGESTIONS = text("""
 DELETE FROM slowquery.suggestions
 WHERE service = :service AND fingerprint_id = :fid AND origin = 'plan'
@@ -105,7 +107,7 @@ INSERT INTO slowquery.suggestions AS s
 VALUES (:service, :fid, :rule_name, :source, :origin, :kind, :sql, :rationale, :confidence,
         :verification, :reason, :before, :after, :first_seen, :confirmed_at)
 ON CONFLICT (service, fingerprint_id, rule_name, sql) DO """
-# Another worker may have written the same finding meanwhile.
+# A traffic finding with the same rule and SQL keeps its row.
 _INSERT_PLAN_SUGGESTION = text(_INSERT_SUGGESTION + "NOTHING")
 _UPSERT_TRAFFIC_SUGGESTION = text(
     _INSERT_SUGGESTION
@@ -201,6 +203,8 @@ def _engine_for(url: str) -> AsyncEngine:
         max_overflow=2,
         pool_pre_ping=True,
         pool_recycle=300,
+        # The locks need it: after a wait, the next statement must see what the other one wrote.
+        isolation_level="READ COMMITTED",
         connect_args=connect_args_for(url),
     )
 
@@ -329,6 +333,7 @@ class PostgresStoreWriter(StoreWriter):
     ) -> None:
         self._writable()
         async with self.engine.begin() as conn:
+            await _lock_advice(conn, service, fingerprint_id)
             cleared = await conn.execute(
                 _CLEAR_PLAN_SUGGESTIONS, {"service": service, "fid": fingerprint_id}
             )
@@ -350,6 +355,7 @@ class PostgresStoreWriter(StoreWriter):
         rows = _suggestion_rows(service, fingerprint_id, findings, "traffic", confirmed_at)
         if rows:
             async with self.engine.begin() as conn:
+                await _lock_advice(conn, service, fingerprint_id)
                 await conn.execute(_UPSERT_TRAFFIC_SUGGESTION, rows)
 
     async def has_suggestions(self, service: str, fingerprint_id: str) -> bool:
@@ -439,6 +445,17 @@ class PostgresStoreWriter(StoreWriter):
                 SampleV1(duration_ms=d, request_id=rid, sampled_at=at) for d, rid, at in samples
             ),
         )
+
+
+async def _lock_advice(conn: AsyncConnection, service: str, fingerprint_id: str) -> None:
+    """Let one transaction at a time write this fingerprint's suggestions.
+
+    Row locks cannot do it: two workers do not see each other's new rows, so both
+    sets would stay, and shared rows in another order would deadlock. The key is
+    a 32-bit hash; a collision makes two fingerprints wait for each other.
+    """
+    key = zlib.crc32(f"{service}/{fingerprint_id}".encode()) - 2**31  # a signed int4
+    await conn.execute(_LOCK_ADVICE, {"key": key})
 
 
 def _suggestion_rows(

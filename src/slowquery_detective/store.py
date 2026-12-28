@@ -24,7 +24,6 @@ from slowquery_detective.core.schemas import (
     RequestStatementV1,
     RequestTotalsV1,
     SampleV1,
-    SuggestionOrigin,
     SuggestionV1,
     suggestion_v1,
 )
@@ -334,23 +333,6 @@ class InMemoryStoreWriter(StoreWriter):
                 plan_json=plan_json, est_total_cost=est_total_cost, captured_at=captured_at
             )
 
-    def _put(
-        self,
-        advice: _Advice,
-        findings: Sequence[Finding],
-        origin: SuggestionOrigin,
-        confirmed_at: datetime,
-        known: dict[SuggestionKey, SuggestionV1],
-    ) -> None:
-        for finding in findings:
-            new = suggestion_v1(
-                finding, origin=origin, first_seen=confirmed_at, last_confirmed_at=confirmed_at
-            )
-            before = known.get(_key(new))
-            if before is not None:
-                new = new.model_copy(update={"first_seen": before.first_seen})
-            advice.suggestions[_key(new)] = new
-
     async def replace_plan_suggestions(
         self,
         service: str,
@@ -359,13 +341,16 @@ class InMemoryStoreWriter(StoreWriter):
         confirmed_at: datetime,
     ) -> None:
         advice = self._advice.setdefault((service, fingerprint_id), _Advice())
-        known = dict(advice.suggestions)
-        advice.suggestions = {k: s for k, s in known.items() if s.origin == "traffic"}
-        fresh = [
-            f for f in findings
-            if (f.suggestion.rule_name, f.suggestion.sql or "") not in advice.suggestions
-        ]  # fmt: skip
-        self._put(advice, fresh, "plan", confirmed_at, known)
+        old = advice.suggestions
+        advice.suggestions = {k: s for k, s in old.items() if s.origin == "traffic"}
+        for finding in findings:
+            new = suggestion_v1(
+                finding, origin="plan", first_seen=confirmed_at, last_confirmed_at=confirmed_at
+            )
+            before = old.get(_key(new))
+            if before is not None:
+                new = new.model_copy(update={"first_seen": before.first_seen})
+            advice.suggestions.setdefault(_key(new), new)
 
     async def upsert_traffic_suggestions(
         self,
@@ -374,8 +359,21 @@ class InMemoryStoreWriter(StoreWriter):
         findings: Sequence[Finding],
         confirmed_at: datetime,
     ) -> None:
-        advice = self._advice.setdefault((service, fingerprint_id), _Advice())
-        self._put(advice, findings, "traffic", confirmed_at, advice.suggestions)
+        suggestions = self._advice.setdefault((service, fingerprint_id), _Advice()).suggestions
+        for finding in findings:
+            new = suggestion_v1(
+                finding, origin="traffic", first_seen=confirmed_at, last_confirmed_at=confirmed_at
+            )
+            before = suggestions.get(_key(new))
+            if before is not None:
+                new = before.model_copy(
+                    update={
+                        "last_confirmed_at": max(before.last_confirmed_at, confirmed_at),
+                        "confidence": new.confidence,
+                        "rationale": new.rationale,
+                    }
+                )
+            suggestions[_key(new)] = new
 
     async def has_suggestions(self, service: str, fingerprint_id: str) -> bool:
         advice = self._advice.get((service, fingerprint_id))
@@ -401,7 +399,9 @@ class InMemoryStoreWriter(StoreWriter):
         for key in [
             k for k, fp in self._fps.items() if k[0] == service and fp.traffic.last_seen < cutoff
         ]:
-            self._forget(key)
+            del self._fps[key]
+        for key in [k for k, bucket in self._samples.items() if not bucket]:
+            del self._samples[key]
         for key in [k for k, a in self._advice.items() if a.plan is None and not a.suggestions]:
             del self._advice[key]
 
