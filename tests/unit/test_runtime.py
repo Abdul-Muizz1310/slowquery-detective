@@ -16,7 +16,7 @@ import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import InMemoryStoreWriter, install
 from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.core.fingerprint import fingerprint
-from slowquery_detective.core.rules import run_rules
+from slowquery_detective.core.rules import default_rules
 from slowquery_detective.explain import ExplainJob, ExplainWorker
 from slowquery_detective.hooks import Observation
 from slowquery_detective.recorder import Batch, Recorder
@@ -94,14 +94,12 @@ def test_08_at_threshold_submits_a_job_with_the_real_statement(engine: AsyncEngi
         return real_submit(job)
 
     rt.worker.submit = _spy  # type: ignore[method-assign]
-    for _ in range(3):
-        rt.buffer.record(FP, 1.0)
     rt.observe(_obs(100.0, rid="R"))
     assert rt.worker.queued == 1
     (job,) = submitted
     assert job.statement == "SELECT * FROM t WHERE id = $1"
     assert job.parameters == (5,)
-    assert job.recent_call_count == 3
+    assert job.fingerprint == fingerprint(SQL)
     assert len(rt.recorder.drain().samples) == 1
 
 
@@ -130,7 +128,7 @@ def test_EX_11_EX_12_EX_13_only_explainable_statements_make_a_job(
     rt = _runtime(engine, threshold_ms=100)
     rt.observe(_obs(500.0, sql=sql))
     assert rt.worker.queued == 0  # so no parameters are held
-    assert rt.refused_not_explainable == 1
+    assert rt.worker.outcomes["refused_not_explainable"] == 1
     assert len(rt.recorder.drain().samples) == 1  # the statement itself is recorded
 
 
@@ -138,7 +136,7 @@ def test_EX_12_only_slow_statements_count_as_refused(engine: AsyncEngine) -> Non
     rt = _runtime(engine, threshold_ms=100)
     rt.observe(_obs(99.0, sql="INSERT INTO t (a) VALUES ($1)"))
     rt.observe(_obs(500.0))
-    assert rt.refused_not_explainable == 0
+    assert rt.worker.outcomes["refused_not_explainable"] == 0
     assert rt.worker.queued == 1
 
 
@@ -216,7 +214,7 @@ async def test_21_sweep_at_start_then_only_after_activity_and_at_most_hourly(
         store=store,
         recorder=Recorder(threshold_ms=100.0, clock=lambda: clock[0]),
         buffer=RingBuffer(),
-        worker=ExplainWorker(engine=engine, store=store, rules=run_rules, explainer=None),
+        worker=ExplainWorker(engine, store, default_rules(), None),
         retention_s=3_600,
         clock=lambda: clock[0],
     )
@@ -265,7 +263,7 @@ def _direct_runtime(engine: AsyncEngine, store: InMemoryStoreWriter, **kw: float
         store=store,
         recorder=Recorder(threshold_ms=100.0),
         buffer=RingBuffer(),
-        worker=ExplainWorker(engine=engine, store=store, rules=run_rules, explainer=None),
+        worker=ExplainWorker(engine, store, default_rules(), None),
         retention_s=3_600,
         **kw,
     )

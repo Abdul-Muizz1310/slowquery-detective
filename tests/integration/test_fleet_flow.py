@@ -408,7 +408,11 @@ async def test_llm_fallback_gets_a_scrubbed_plan_and_its_suggestion_is_served(
     assert "fleet_orders" in sent
     (s,) = detail["suggestions"]
     assert s["source"] == "llm"
-    assert s["sql"] == answer["suggestion"]
+    # The model's DDL is read into a candidate and rendered by the library.
+    assert s["sql"] == (
+        'CREATE INDEX CONCURRENTLY IF NOT EXISTS "ix_fleet_orders_note" '
+        'ON "public"."fleet_orders" USING btree ("note");'
+    )
 
 
 async def test_llm_fallback_still_works_in_a_second_lifespan(

@@ -188,7 +188,7 @@ _OWN_SYNTAX: Final = frozenset(
 )  # fmt: skip
 
 
-class _VerbatimCalls(Postgres):
+class VerbatimCalls(Postgres):
     """The postgres dialect with every function call read as written.
 
     sqlglot maps calls it knows to nodes shared between dialects and renders
@@ -310,7 +310,7 @@ def _read_ast(
         return None
     try:
         with quiet_parse():
-            tree = sqlglot.parse_one(text, read=_VerbatimCalls)
+            tree = sqlglot.parse_one(text, read=VerbatimCalls)
             if not isinstance(tree, exp.Expression) or isinstance(tree, exp.Command):
                 return None
             if tree.find(exp.Into) is not None:
@@ -318,7 +318,7 @@ def _read_ast(
             if any(node.args.get("this") for node in tree.find_all(exp.Placeholder)):
                 return None
             tree = replace_literals(tree)
-            rendered = tree.sql(dialect=_VerbatimCalls, comments=False, normalize_functions=False)
+            rendered = tree.sql(dialect=VerbatimCalls, comments=False, normalize_functions=False)
             if kind == "select":
                 write = tree.find(*_WRITES, bfs=False)
                 if write is not None:

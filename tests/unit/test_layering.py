@@ -51,6 +51,7 @@ CORE_ALL = [
     "ExistingIndex",
     "ExplainPlanOut",
     "FINGERPRINT_SCHEME",
+    "Finding",
     "Fingerprint",
     "FingerprintPath",
     "FunctionFacts",
@@ -65,14 +66,24 @@ CORE_ALL = [
     "QueryRow",
     "RelationFacts",
     "Rule",
+    "RuleContext",
+    "RuleFailure",
+    "RuleResult",
+    "RuleSettings",
     "SampleOut",
     "StatementKind",
     "Suggestion",
     "SuggestionKind",
     "SuggestionOut",
     "SuggestionSource",
+    "SuggestionV1",
     "TableRef",
+    "Verdict",
+    "VerdictV1",
+    "VerificationReason",
+    "VerificationStatus",
     "check_create_index",
+    "default_rules",
     "fingerprint",
     "index_name",
     "parse_plan",
@@ -122,8 +133,11 @@ def test_API_01_root_and_core_work_with_fastapi_httpx_blocked() -> None:
         import slowquery_detective
         import slowquery_detective.core as core
         fp = core.fingerprint("SELECT 1")
-        plan = {"Plan": {"Node Type": "Result"}}
-        assert isinstance(core.run_rules(plan, fp.canonical_sql, fingerprint_id=fp.id), list)
+        ctx = core.RuleContext(
+            fingerprint_id=fp.id, canonical_sql=fp.canonical_sql, kind=fp.kind, query=fp.query,
+            plan=None, catalog=core.CatalogFacts(), request_calls=None, settings=core.RuleSettings(),
+        )
+        assert core.run_rules(ctx) == core.RuleResult(suggestions=(), failures=())
         for name in ("fastapi", "starlette", "httpx"):
             assert name not in sys.modules, name
         print("ok")
@@ -271,7 +285,6 @@ _STDLIB_ONLY: frozenset[str] = frozenset({"core.sqltext"})
 _KNOWN_DEBT: dict[tuple[str, str], str] = {
     ("fastapi", "httpx"): "T14 moves the keep-alive client into llm.py",
 }
-_KNOWN_CYCLE_PREFIX = "core.rules."  # rules/base.py registers rule modules lazily; T7 rewrites it
 
 
 def _module_name(path: Path) -> str:
@@ -441,10 +454,7 @@ def test_API_04_known_debt_is_still_debt() -> None:
 
 def test_API_04_no_first_party_import_cycles() -> None:
     _, graph = _violations()
-    unexpected = [
-        c for c in _cycles(graph) if not all(m.startswith(_KNOWN_CYCLE_PREFIX) for m in c)
-    ]
-    assert unexpected == []
+    assert _cycles(graph) == []
 
 
 def test_API_04_asyncpg_and_psycopg_are_never_imported_by_name() -> None:

@@ -27,13 +27,14 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from slowquery_detective.core.ddl import DdlCheckError, IndexCandidate, read_create_index
 from slowquery_detective.core.rules.base import Suggestion, SuggestionKind
 
 _LOG = logging.getLogger("slowquery_detective.llm_explainer")
 
 SYSTEM_PROMPT: str = (
     "You are a Postgres performance expert. A query is slow. "
-    "Given its canonical SQL and EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
+    "Given its canonical SQL and EXPLAIN (FORMAT JSON, VERBOSE) "
     "plan, return a single JSON object and nothing else."
 )
 
@@ -42,7 +43,6 @@ _VALID_KINDS: frozenset[str] = frozenset({"index", "rewrite", "denormalize", "pa
 
 # Only CREATE INDEX statements are retained as executable; everything else
 # is preserved as diagnostic prose but ``sql`` is nulled out.
-_SAFE_DDL_PREFIX = "CREATE INDEX"
 
 
 class LlmConfig(BaseSettings):
@@ -274,21 +274,23 @@ def _parse_suggestion(content_raw: str, config: LlmConfig) -> Suggestion | None:
     if parsed.suggestion is None:
         return None
 
-    # Only allow CREATE INDEX DDL through as executable; anything else
-    # becomes diagnostic prose with ``sql=None``.
-    sql: str | None = parsed.suggestion
-    if sql is not None and not sql.strip().upper().startswith(_SAFE_DDL_PREFIX):
-        sql = None
-
     # Narrow ``kind`` to SuggestionKind. ``_VALID_KINDS`` already filtered.
     kind: SuggestionKind = parsed.kind  # type: ignore[assignment]
+    index: IndexCandidate | None = None
+    if kind == "index":
+        # The model's text is never kept: it is read into a candidate and rendered again.
+        try:
+            index = read_create_index(parsed.suggestion, default_schema="public")
+        except DdlCheckError:
+            _LOG.debug("slowquery.llm.index_rejected")
+            return None
     return Suggestion(
         kind=kind,
-        sql=sql,
+        rule_name="llm_fallback",
+        source="llm",
         rationale=parsed.diagnosis,
         confidence=parsed.confidence,
-        source="llm",
-        rule_name=None,
+        index=index,
     )
 
 

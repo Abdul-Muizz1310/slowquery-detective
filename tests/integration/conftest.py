@@ -111,6 +111,24 @@ def lab_dsn(pg: PostgresContainer) -> str:
     return dsn
 
 
+@pytest.fixture(scope="session")
+def plain_dsn(pg: PostgresContainer) -> str:
+    """The lab data in a database without HypoPG: a stock Postgres."""
+    server = pg.get_connection_url(driver=None)
+    dsn = server.rsplit("/", 1)[0] + "/plain"
+    for url, script in (
+        (server, "CREATE DATABASE plain"),
+        (dsn, (TESTS / "lab" / "schema.sql").read_text(encoding="utf-8")),
+    ):
+        conn = psycopg2.connect(url)
+        conn.autocommit = True
+        try:
+            conn.cursor().execute(script)
+        finally:
+            conn.close()
+    return dsn
+
+
 async def drop_lab_indexes(conn: asyncpg.Connection) -> None:
     """Drop every index of the lab tables but the primary keys."""
     names = await conn.fetch(
@@ -125,7 +143,8 @@ async def drop_lab_indexes(conn: asyncpg.Connection) -> None:
 @pytest.fixture()
 async def lab(lab_dsn: str) -> AsyncIterator[asyncpg.Connection]:
     """A connection to the lab database; the test's indexes are dropped after it."""
-    conn = await asyncpg.connect(lab_dsn)
+    # A lock that never comes must fail the test, not hang the run.
+    conn = await asyncpg.connect(lab_dsn, server_settings={"lock_timeout": "20s"})
     try:
         yield conn
     finally:

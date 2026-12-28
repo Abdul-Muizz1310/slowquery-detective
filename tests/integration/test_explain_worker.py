@@ -12,6 +12,7 @@ import statistics
 import time
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -20,8 +21,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from testcontainers.community.postgres import PostgresContainer
 
-from slowquery_detective.core.rules import run_rules
-from slowquery_detective.explain import ExplainJob, ExplainWorker
+from slowquery_detective.core.fingerprint import fingerprint
+from slowquery_detective.core.rules import default_rules
+from slowquery_detective.explain import ExplainJob, ExplainOptions, ExplainWorker
 from slowquery_detective.store import InMemoryStoreWriter
 
 pytestmark = pytest.mark.integration
@@ -67,18 +69,16 @@ class PlanStore(InMemoryStoreWriter):
 
 def job(fid: str, canonical: str, statement: str, parameters: Any) -> ExplainJob:
     return ExplainJob(
-        fingerprint_id=fid,
-        canonical_sql=canonical,
+        fingerprint=replace(fingerprint(canonical), id=fid),
         statement=statement,
         parameters=parameters,
         observed_ms=500.0,
-        recent_call_count=1,
         enqueued_at=0.0,
     )
 
 
-def worker(engine: AsyncEngine, store: InMemoryStoreWriter, **kw: Any) -> ExplainWorker:
-    return ExplainWorker(engine=engine, store=store, rules=run_rules, explainer=None, **kw)
+def worker(engine: AsyncEngine, store: InMemoryStoreWriter, **options: Any) -> ExplainWorker:
+    return ExplainWorker(engine, store, default_rules(), None, options=ExplainOptions(**options))
 
 
 async def test_07_28_explicitly_cast_uuid_parameter_is_explained(engine: AsyncEngine) -> None:

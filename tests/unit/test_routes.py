@@ -22,6 +22,7 @@ import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import InMemoryStoreWriter, install
 from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.recorder import Batch
+from tests.rule_contexts import candidate
 
 UNREACHABLE = "postgresql+asyncpg://u:p@127.0.0.1:1/db"
 FP = "0123456789abcdef"
@@ -253,11 +254,11 @@ async def test_25_detail_shape(engine: AsyncEngine) -> None:
             [
                 Suggestion(
                     kind="index",
-                    sql="CREATE INDEX IF NOT EXISTS ix_orders_user_id ON orders(user_id);",
+                    index=candidate("orders", "user_id"),
                     rationale="seq scan",
                     confidence=0.9,
                     source="rules",
-                    rule_name="seq_scan_large_table",
+                    rule_name="selective_seq_scan",
                 )
             ],
         )
@@ -417,9 +418,11 @@ def test_27_lifespans_on_different_event_loops_both_work(engine: AsyncEngine) ->
     """Host test suites enter ``TestClient(app)`` repeatedly; each block runs the
     lifespan on a new event loop. The worker and the flush must work in each."""
     import time
+    from dataclasses import replace
 
     from starlette.testclient import TestClient
 
+    from slowquery_detective.core.fingerprint import fingerprint
     from slowquery_detective.explain import ExplainJob
 
     app = _app(engine)
@@ -427,7 +430,8 @@ def test_27_lifespans_on_different_event_loops_both_work(engine: AsyncEngine) ->
     for i in range(3):
         with TestClient(app) as client:
             assert client.get("/_slowquery/queries").status_code == 200
-            job = ExplainJob(f"{i:016x}", "select 1", "SELECT 1", (), 500.0, 1, 0.0)
+            fp = replace(fingerprint("SELECT 1"), id=f"{i:016x}")
+            job = ExplainJob(fp, "SELECT 1", (), 500.0, 0.0)
             assert runtime.worker.submit(job) is True
             deadline = time.monotonic() + 5.0
             while runtime.worker.processed_jobs < i + 1 and time.monotonic() < deadline:

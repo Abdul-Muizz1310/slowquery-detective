@@ -1,0 +1,1266 @@
+{
+ "LAB-1": {
+  "catalog": {
+   "functions": [],
+   "relations": [
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "email",
+       "type": "text"
+      },
+      {
+       "n_distinct": 5.0,
+       "name": "country",
+       "type": "text"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "customers_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "customers",
+     "relpages": 417,
+     "reltuples": 50000.0,
+     "schema_name": "lab"
+    }
+   ]
+  },
+  "plan": [
+   {
+    "Plan": {
+     "Alias": "customers",
+     "Async Capable": false,
+     "Filter": "(customers.email = 'c4242@lab.test'::text)",
+     "Node Type": "Seq Scan",
+     "Output": [
+      "id",
+      "email",
+      "created_at"
+     ],
+     "Parallel Aware": false,
+     "Plan Rows": 1,
+     "Plan Width": 31,
+     "Relation Name": "customers",
+     "Schema": "lab",
+     "Startup Cost": 0.0,
+     "Total Cost": 1042.0
+    }
+   }
+  ],
+  "sql": "SELECT id, email, created_at FROM lab.customers WHERE email = $1"
+ },
+ "LAB-2": {
+  "catalog": {
+   "functions": [],
+   "relations": [
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "customer_id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 4.0,
+       "name": "status",
+       "type": "text"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "total_cents",
+       "type": "integer"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "orders_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "orders",
+     "relpages": 4167,
+     "reltuples": 500000.0,
+     "schema_name": "lab"
+    }
+   ]
+  },
+  "plan": [
+   {
+    "Plan": {
+     "Async Capable": false,
+     "Node Type": "Limit",
+     "Output": [
+      "id",
+      "total_cents",
+      "created_at"
+     ],
+     "Parallel Aware": false,
+     "Plan Rows": 4,
+     "Plan Width": 20,
+     "Plans": [
+      {
+       "Async Capable": false,
+       "Node Type": "Gather Merge",
+       "Output": [
+        "id",
+        "total_cents",
+        "created_at"
+       ],
+       "Parallel Aware": false,
+       "Parent Relationship": "Outer",
+       "Plan Rows": 4,
+       "Plan Width": 20,
+       "Plans": [
+        {
+         "Async Capable": false,
+         "Node Type": "Sort",
+         "Output": [
+          "id",
+          "total_cents",
+          "created_at"
+         ],
+         "Parallel Aware": false,
+         "Parent Relationship": "Outer",
+         "Plan Rows": 2,
+         "Plan Width": 20,
+         "Plans": [
+          {
+           "Alias": "orders",
+           "Async Capable": false,
+           "Filter": "((orders.customer_id = '4242'::bigint) AND (orders.status = 'paid'::text))",
+           "Node Type": "Seq Scan",
+           "Output": [
+            "id",
+            "total_cents",
+            "created_at"
+           ],
+           "Parallel Aware": true,
+           "Parent Relationship": "Outer",
+           "Plan Rows": 2,
+           "Plan Width": 20,
+           "Relation Name": "orders",
+           "Schema": "lab",
+           "Startup Cost": 0.0,
+           "Total Cost": 7292.0
+          }
+         ],
+         "Sort Key": [
+          "orders.created_at DESC"
+         ],
+         "Startup Cost": 7292.01,
+         "Total Cost": 7292.02
+        }
+       ],
+       "Startup Cost": 8292.03,
+       "Total Cost": 8292.5,
+       "Workers Planned": 2
+      }
+     ],
+     "Startup Cost": 8292.03,
+     "Total Cost": 8292.5
+    }
+   }
+  ],
+  "sql": "SELECT id, total_cents, created_at FROM lab.orders WHERE customer_id = $1 AND status = $2 ORDER BY created_at DESC LIMIT 20"
+ },
+ "LAB-3": {
+  "catalog": {
+   "functions": [],
+   "relations": [
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "email",
+       "type": "text"
+      },
+      {
+       "n_distinct": 5.0,
+       "name": "country",
+       "type": "text"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "customers_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "customers",
+     "relpages": 417,
+     "reltuples": 50000.0,
+     "schema_name": "lab"
+    },
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "customer_id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 4.0,
+       "name": "status",
+       "type": "text"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "total_cents",
+       "type": "integer"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "orders_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "orders",
+     "relpages": 4167,
+     "reltuples": 500000.0,
+     "schema_name": "lab"
+    }
+   ]
+  },
+  "plan": [
+   {
+    "Plan": {
+     "Async Capable": false,
+     "Node Type": "Gather",
+     "Output": [
+      "o.id",
+      "o.total_cents"
+     ],
+     "Parallel Aware": false,
+     "Plan Rows": 2500,
+     "Plan Width": 12,
+     "Plans": [
+      {
+       "Async Capable": false,
+       "Hash Cond": "(o.customer_id = c.id)",
+       "Inner Unique": true,
+       "Join Type": "Inner",
+       "Node Type": "Hash Join",
+       "Output": [
+        "o.id",
+        "o.total_cents"
+       ],
+       "Parallel Aware": false,
+       "Parent Relationship": "Outer",
+       "Plan Rows": 1042,
+       "Plan Width": 12,
+       "Plans": [
+        {
+         "Alias": "o",
+         "Async Capable": false,
+         "Node Type": "Seq Scan",
+         "Output": [
+          "o.id",
+          "o.customer_id",
+          "o.status",
+          "o.total_cents",
+          "o.created_at"
+         ],
+         "Parallel Aware": true,
+         "Parent Relationship": "Outer",
+         "Plan Rows": 208333,
+         "Plan Width": 20,
+         "Relation Name": "orders",
+         "Schema": "lab",
+         "Startup Cost": 0.0,
+         "Total Cost": 6250.33
+        },
+        {
+         "Async Capable": false,
+         "Node Type": "Hash",
+         "Output": [
+          "c.id"
+         ],
+         "Parallel Aware": false,
+         "Parent Relationship": "Inner",
+         "Plan Rows": 250,
+         "Plan Width": 8,
+         "Plans": [
+          {
+           "Alias": "c",
+           "Async Capable": false,
+           "Filter": "(c.country = 'NZ'::text)",
+           "Node Type": "Seq Scan",
+           "Output": [
+            "c.id"
+           ],
+           "Parallel Aware": false,
+           "Parent Relationship": "Outer",
+           "Plan Rows": 250,
+           "Plan Width": 8,
+           "Relation Name": "customers",
+           "Schema": "lab",
+           "Startup Cost": 0.0,
+           "Total Cost": 1042.0
+          }
+         ],
+         "Startup Cost": 1042.0,
+         "Total Cost": 1042.0
+        }
+       ],
+       "Startup Cost": 1045.12,
+       "Total Cost": 7842.38
+      }
+     ],
+     "Single Copy": false,
+     "Startup Cost": 2045.12,
+     "Total Cost": 9092.38,
+     "Workers Planned": 2
+    }
+   }
+  ],
+  "sql": "SELECT o.id, o.total_cents FROM lab.customers c JOIN lab.orders o ON o.customer_id = c.id WHERE c.country = $1"
+ },
+ "LAB-3-merge": {
+  "catalog": {
+   "functions": [],
+   "relations": [
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "email",
+       "type": "text"
+      },
+      {
+       "n_distinct": 5.0,
+       "name": "country",
+       "type": "text"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "customers_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "customers",
+     "relpages": 417,
+     "reltuples": 50000.0,
+     "schema_name": "lab"
+    },
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "customer_id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 4.0,
+       "name": "status",
+       "type": "text"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "total_cents",
+       "type": "integer"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "orders_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "orders",
+     "relpages": 4167,
+     "reltuples": 500000.0,
+     "schema_name": "lab"
+    }
+   ]
+  },
+  "plan": [
+   {
+    "Plan": {
+     "Async Capable": false,
+     "Node Type": "Gather",
+     "Output": [
+      "o.id",
+      "o.total_cents"
+     ],
+     "Parallel Aware": false,
+     "Plan Rows": 2500,
+     "Plan Width": 12,
+     "Plans": [
+      {
+       "Async Capable": false,
+       "Inner Unique": true,
+       "Join Type": "Inner",
+       "Merge Cond": "(o.customer_id = c.id)",
+       "Node Type": "Merge Join",
+       "Output": [
+        "o.id",
+        "o.total_cents"
+       ],
+       "Parallel Aware": false,
+       "Parent Relationship": "Outer",
+       "Plan Rows": 1042,
+       "Plan Width": 12,
+       "Plans": [
+        {
+         "Async Capable": false,
+         "Node Type": "Sort",
+         "Output": [
+          "o.id",
+          "o.total_cents",
+          "o.customer_id"
+         ],
+         "Parallel Aware": false,
+         "Parent Relationship": "Outer",
+         "Plan Rows": 208333,
+         "Plan Width": 20,
+         "Plans": [
+          {
+           "Alias": "o",
+           "Async Capable": false,
+           "Node Type": "Seq Scan",
+           "Output": [
+            "o.id",
+            "o.total_cents",
+            "o.customer_id"
+           ],
+           "Parallel Aware": true,
+           "Parent Relationship": "Outer",
+           "Plan Rows": 208333,
+           "Plan Width": 20,
+           "Relation Name": "orders",
+           "Schema": "lab",
+           "Startup Cost": 0.0,
+           "Total Cost": 6250.33
+          }
+         ],
+         "Sort Key": [
+          "o.customer_id"
+         ],
+         "Startup Cost": 28928.52,
+         "Total Cost": 29449.36
+        },
+        {
+         "Async Capable": false,
+         "Node Type": "Sort",
+         "Output": [
+          "c.id"
+         ],
+         "Parallel Aware": false,
+         "Parent Relationship": "Inner",
+         "Plan Rows": 250,
+         "Plan Width": 8,
+         "Plans": [
+          {
+           "Alias": "c",
+           "Async Capable": false,
+           "Filter": "(c.country = 'NZ'::text)",
+           "Node Type": "Seq Scan",
+           "Output": [
+            "c.id"
+           ],
+           "Parallel Aware": false,
+           "Parent Relationship": "Outer",
+           "Plan Rows": 250,
+           "Plan Width": 8,
+           "Relation Name": "customers",
+           "Schema": "lab",
+           "Startup Cost": 0.0,
+           "Total Cost": 1042.0
+          }
+         ],
+         "Sort Key": [
+          "c.id"
+         ],
+         "Startup Cost": 1051.96,
+         "Total Cost": 1052.58
+        }
+       ],
+       "Startup Cost": 29980.48,
+       "Total Cost": 31033.82
+      }
+     ],
+     "Single Copy": false,
+     "Startup Cost": 30980.48,
+     "Total Cost": 32283.82,
+     "Workers Planned": 2
+    }
+   }
+  ],
+  "sql": "SELECT o.id, o.total_cents FROM lab.customers c JOIN lab.orders o ON o.customer_id = c.id WHERE c.country = $1"
+ },
+ "LAB-5": {
+  "catalog": {
+   "functions": [
+    {
+     "arg_type": "text",
+     "name": "lower",
+     "volatility": "immutable"
+    }
+   ],
+   "relations": [
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "email",
+       "type": "text"
+      },
+      {
+       "n_distinct": 5.0,
+       "name": "country",
+       "type": "text"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "customers_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "customers",
+     "relpages": 417,
+     "reltuples": 50000.0,
+     "schema_name": "lab"
+    }
+   ]
+  },
+  "plan": [
+   {
+    "Plan": {
+     "Alias": "customers",
+     "Async Capable": false,
+     "Filter": "(lower(customers.email) = 'c4242@lab.test'::text)",
+     "Node Type": "Seq Scan",
+     "Output": [
+      "id"
+     ],
+     "Parallel Aware": false,
+     "Plan Rows": 250,
+     "Plan Width": 8,
+     "Relation Name": "customers",
+     "Schema": "lab",
+     "Startup Cost": 0.0,
+     "Total Cost": 1167.0
+    }
+   }
+  ],
+  "sql": "SELECT id FROM lab.customers WHERE lower(email) = $1"
+ },
+ "LAB-6": {
+  "catalog": {
+   "functions": [],
+   "relations": [
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "customer_id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 4.0,
+       "name": "status",
+       "type": "text"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "total_cents",
+       "type": "integer"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "orders_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "orders",
+     "relpages": 4167,
+     "reltuples": 500000.0,
+     "schema_name": "lab"
+    }
+   ]
+  },
+  "plan": [
+   {
+    "Plan": {
+     "Async Capable": false,
+     "Node Type": "Gather",
+     "Output": [
+      "id",
+      "total_cents"
+     ],
+     "Parallel Aware": false,
+     "Plan Rows": 20000,
+     "Plan Width": 12,
+     "Plans": [
+      {
+       "Alias": "orders",
+       "Async Capable": false,
+       "Filter": "(orders.status = 'cancelled'::text)",
+       "Node Type": "Seq Scan",
+       "Output": [
+        "id",
+        "total_cents"
+       ],
+       "Parallel Aware": true,
+       "Parent Relationship": "Outer",
+       "Plan Rows": 8333,
+       "Plan Width": 12,
+       "Relation Name": "orders",
+       "Schema": "lab",
+       "Startup Cost": 0.0,
+       "Total Cost": 6771.17
+      }
+     ],
+     "Single Copy": false,
+     "Startup Cost": 1000.0,
+     "Total Cost": 9771.17,
+     "Workers Planned": 2
+    }
+   }
+  ],
+  "sql": "SELECT id, total_cents FROM lab.orders WHERE status = $1"
+ },
+ "RU-27": {
+  "catalog": {
+   "functions": [],
+   "relations": [
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "customer_id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 4.0,
+       "name": "status",
+       "type": "text"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "total_cents",
+       "type": "integer"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "orders_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "orders",
+     "relpages": 4167,
+     "reltuples": 500000.0,
+     "schema_name": "lab"
+    }
+   ]
+  },
+  "plan": [
+   {
+    "Plan": {
+     "Async Capable": false,
+     "Node Type": "Limit",
+     "Output": [
+      "id",
+      "created_at"
+     ],
+     "Parallel Aware": false,
+     "Plan Rows": 20,
+     "Plan Width": 16,
+     "Plans": [
+      {
+       "Async Capable": false,
+       "Node Type": "Gather Merge",
+       "Output": [
+        "id",
+        "created_at"
+       ],
+       "Parallel Aware": false,
+       "Parent Relationship": "Outer",
+       "Plan Rows": 416666,
+       "Plan Width": 16,
+       "Plans": [
+        {
+         "Async Capable": false,
+         "Node Type": "Sort",
+         "Output": [
+          "id",
+          "created_at"
+         ],
+         "Parallel Aware": false,
+         "Parent Relationship": "Outer",
+         "Plan Rows": 208333,
+         "Plan Width": 16,
+         "Plans": [
+          {
+           "Alias": "orders",
+           "Async Capable": false,
+           "Node Type": "Seq Scan",
+           "Output": [
+            "id",
+            "created_at"
+           ],
+           "Parallel Aware": true,
+           "Parent Relationship": "Outer",
+           "Plan Rows": 208333,
+           "Plan Width": 16,
+           "Relation Name": "orders",
+           "Schema": "lab",
+           "Startup Cost": 0.0,
+           "Total Cost": 6250.33
+          }
+         ],
+         "Sort Key": [
+          "orders.created_at DESC"
+         ],
+         "Startup Cost": 11794.0,
+         "Total Cost": 12314.83
+        }
+       ],
+       "Startup Cost": 12794.02,
+       "Total Cost": 61408.45,
+       "Workers Planned": 2
+      }
+     ],
+     "Startup Cost": 12794.02,
+     "Total Cost": 12796.36
+    }
+   }
+  ],
+  "sql": "SELECT id, created_at FROM lab.orders ORDER BY created_at DESC LIMIT 20"
+ },
+ "common-value": {
+  "catalog": {
+   "functions": [],
+   "relations": [
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "customer_id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 4.0,
+       "name": "status",
+       "type": "text"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "total_cents",
+       "type": "integer"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "orders_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "orders",
+     "relpages": 4167,
+     "reltuples": 500000.0,
+     "schema_name": "lab"
+    }
+   ]
+  },
+  "plan": [
+   {
+    "Plan": {
+     "Alias": "orders",
+     "Async Capable": false,
+     "Filter": "(orders.status = 'paid'::text)",
+     "Node Type": "Seq Scan",
+     "Output": [
+      "id",
+      "total_cents"
+     ],
+     "Parallel Aware": false,
+     "Plan Rows": 300000,
+     "Plan Width": 12,
+     "Relation Name": "orders",
+     "Schema": "lab",
+     "Startup Cost": 0.0,
+     "Total Cost": 10417.0
+    }
+   }
+  ],
+  "sql": "SELECT id, total_cents FROM lab.orders WHERE status = $1"
+ },
+ "join-on-email": {
+  "catalog": {
+   "functions": [],
+   "relations": [
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "email",
+       "type": "text"
+      },
+      {
+       "n_distinct": 5.0,
+       "name": "country",
+       "type": "text"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "customers_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "customers",
+     "relpages": 417,
+     "reltuples": 50000.0,
+     "schema_name": "lab"
+    },
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "customer_id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 4.0,
+       "name": "status",
+       "type": "text"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "total_cents",
+       "type": "integer"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "orders_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "orders",
+     "relpages": 4167,
+     "reltuples": 500000.0,
+     "schema_name": "lab"
+    }
+   ]
+  },
+  "plan": [
+   {
+    "Plan": {
+     "Async Capable": false,
+     "Node Type": "Gather",
+     "Output": [
+      "o.id"
+     ],
+     "Parallel Aware": false,
+     "Plan Rows": 10,
+     "Plan Width": 8,
+     "Plans": [
+      {
+       "Async Capable": false,
+       "Hash Cond": "(o.customer_id = c.id)",
+       "Inner Unique": true,
+       "Join Type": "Inner",
+       "Node Type": "Hash Join",
+       "Output": [
+        "o.id"
+       ],
+       "Parallel Aware": false,
+       "Parent Relationship": "Outer",
+       "Plan Rows": 4,
+       "Plan Width": 8,
+       "Plans": [
+        {
+         "Alias": "o",
+         "Async Capable": false,
+         "Node Type": "Seq Scan",
+         "Output": [
+          "o.id",
+          "o.customer_id",
+          "o.status",
+          "o.total_cents",
+          "o.created_at"
+         ],
+         "Parallel Aware": true,
+         "Parent Relationship": "Outer",
+         "Plan Rows": 208333,
+         "Plan Width": 16,
+         "Relation Name": "orders",
+         "Schema": "lab",
+         "Startup Cost": 0.0,
+         "Total Cost": 6250.33
+        },
+        {
+         "Async Capable": false,
+         "Node Type": "Hash",
+         "Output": [
+          "c.id"
+         ],
+         "Parallel Aware": false,
+         "Parent Relationship": "Inner",
+         "Plan Rows": 1,
+         "Plan Width": 8,
+         "Plans": [
+          {
+           "Alias": "c",
+           "Async Capable": false,
+           "Filter": "(c.email = 'c4242@lab.test'::text)",
+           "Node Type": "Seq Scan",
+           "Output": [
+            "c.id"
+           ],
+           "Parallel Aware": false,
+           "Parent Relationship": "Outer",
+           "Plan Rows": 1,
+           "Plan Width": 8,
+           "Relation Name": "customers",
+           "Schema": "lab",
+           "Startup Cost": 0.0,
+           "Total Cost": 1042.0
+          }
+         ],
+         "Startup Cost": 1042.0,
+         "Total Cost": 1042.0
+        }
+       ],
+       "Startup Cost": 1042.01,
+       "Total Cost": 7839.26
+      }
+     ],
+     "Single Copy": false,
+     "Startup Cost": 2042.01,
+     "Total Cost": 8840.26,
+     "Workers Planned": 2
+    }
+   }
+  ],
+  "sql": "SELECT o.id FROM lab.orders o JOIN lab.customers c ON c.id = o.customer_id WHERE c.email = $1"
+ },
+ "nested-loop": {
+  "catalog": {
+   "functions": [],
+   "relations": [
+    {
+     "columns": [
+      {
+       "n_distinct": -1.0,
+       "name": "id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "customer_id",
+       "type": "bigint"
+      },
+      {
+       "n_distinct": 4.0,
+       "name": "status",
+       "type": "text"
+      },
+      {
+       "n_distinct": 50000.0,
+       "name": "total_cents",
+       "type": "integer"
+      },
+      {
+       "n_distinct": -1.0,
+       "name": "created_at",
+       "type": "timestamp with time zone"
+      }
+     ],
+     "indexes": [
+      {
+       "keys": [
+        "id"
+       ],
+       "method": "btree",
+       "name": "orders_pkey",
+       "partial": false,
+       "unique": true,
+       "valid": true
+      }
+     ],
+     "name": "orders",
+     "relpages": 4167,
+     "reltuples": 500000.0,
+     "schema_name": "lab"
+    }
+   ]
+  },
+  "plan": [
+   {
+    "Plan": {
+     "Async Capable": false,
+     "Node Type": "Gather",
+     "Output": [
+      "o.id"
+     ],
+     "Parallel Aware": false,
+     "Plan Rows": 30,
+     "Plan Width": 8,
+     "Plans": [
+      {
+       "Async Capable": false,
+       "Inner Unique": false,
+       "Join Filter": "(\"*VALUES*\".column1 = o.customer_id)",
+       "Join Type": "Inner",
+       "Node Type": "Nested Loop",
+       "Output": [
+        "o.id"
+       ],
+       "Parallel Aware": false,
+       "Parent Relationship": "Outer",
+       "Plan Rows": 12,
+       "Plan Width": 8,
+       "Plans": [
+        {
+         "Alias": "o",
+         "Async Capable": false,
+         "Node Type": "Seq Scan",
+         "Output": [
+          "o.id",
+          "o.customer_id",
+          "o.status",
+          "o.total_cents",
+          "o.created_at"
+         ],
+         "Parallel Aware": true,
+         "Parent Relationship": "Outer",
+         "Plan Rows": 208333,
+         "Plan Width": 16,
+         "Relation Name": "orders",
+         "Schema": "lab",
+         "Startup Cost": 0.0,
+         "Total Cost": 6250.33
+        },
+        {
+         "Alias": "*VALUES*",
+         "Async Capable": false,
+         "Node Type": "Values Scan",
+         "Output": [
+          "\"*VALUES*\".column1"
+         ],
+         "Parallel Aware": false,
+         "Parent Relationship": "Inner",
+         "Plan Rows": 3,
+         "Plan Width": 8,
+         "Startup Cost": 0.0,
+         "Total Cost": 0.04
+        }
+       ],
+       "Startup Cost": 0.0,
+       "Total Cost": 21875.31
+      }
+     ],
+     "Single Copy": false,
+     "Startup Cost": 1000.0,
+     "Total Cost": 22878.31,
+     "Workers Planned": 2
+    }
+   }
+  ],
+  "sql": "SELECT o.id FROM (VALUES (1::bigint), (2), (3)) AS v(id) JOIN lab.orders o ON o.customer_id = v.id"
+ }
+}
