@@ -20,7 +20,7 @@ version: 2
 #     patch/minor churn keeps the review queue readable; majors arrive one by one, because they
 #     need a real look.
 updates:
-  # Pin-bump the actions used by ci.yml / publish.yml.
+  # Pin-bump the actions used by the workflows.
   # astral-sh/setup-uv stopped publishing major tags at v8 (immutable releases
   # only), so it is pinned to a full version: a bare `@v7` never sees v8+.
   - package-ecosystem: "github-actions"

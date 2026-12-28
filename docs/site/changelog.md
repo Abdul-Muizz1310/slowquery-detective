@@ -33,6 +33,7 @@ count only when you trust the caller, and the core runs without a web framework.
   and `errors`.
 - Loggers are named `slowquery_detective.*`, and so is every event.
 - The `fastapi` extra lists `fastapi` only.
+- The package is classified as Beta, for Python 3.12, 3.13 and 3.14.
 - `app.state` holds the handle as `slowquery`. `slowquery_runtime`, `slowquery_store`, `slowquery_worker` and
   `slowquery_buffer` are gone.
 
@@ -72,15 +73,18 @@ To upgrade from 0.2:
 ### Changed
 
 - Fingerprint scheme 2: every fingerprint id changes. A tokenizer removes the literals before sqlglot reads a
-  statement, lists collapse in the form SQLAlchemy emits for asyncpg and psycopg, quoted identifiers keep
-  their case, and a utility statement keeps its keywords and object names.
-- The store has schema version 2, with migrations that run under an advisory lock.
+  statement, lists collapse in the form SQLAlchemy emits for asyncpg and psycopg, `IS NULL` stays, quoted
+  identifiers keep their case, and a utility statement keeps its keywords and object names.
+- The store has schema version 2, with migrations that run under an advisory lock. The tables `explain_plans` and
+  `suggestions` are dropped and made again, empty.
 - Rules read real plans, the catalog and the parsed statement. `seq_scan_large_table` is
   `selective_seq_scan`, `missing_fk_index` is `join_key_index`, and `n_plus_one_suspicion` is `n_plus_one`, which
   now counts the calls of one trusted request.
 - Suggested DDL is always `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, quoted and with its schema.
 - `EXPLAIN` runs on a private connection, in a read-only transaction with timeouts that always rolls back.
-- `applied_at` is always `null` on the 0.2 routes. Model suggestions have the rule name `llm_fallback`.
+- `select_star_wide_table` can fire: plans are read with their output columns.
+- The 0.2 routes list only suggestions that are verified or need no check, and `applied_at` is always `null`.
+- Model suggestions have the rule name `llm_fallback`.
 - `sqlglot` is `>=30.34.0,<31`.
 
 ### Removed

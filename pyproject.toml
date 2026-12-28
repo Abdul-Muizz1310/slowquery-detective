@@ -93,6 +93,10 @@ dev = [
     # purpose — do not prune it as dead until that criterion is dropped or met.
     "vcrpy>=6.0",
 ]
+# What release.yml checks the built files with.
+release = [
+    "twine>=6.2",
+]
 
 [tool.ruff]
 line-length = 100

@@ -1,0 +1,125 @@
+# A tag publishes: v1.2.3 a release, v1.2.3rc4 a candidate. Nothing else starts this file.
+#
+# PyPI knows this workflow by its file name and by the environment `pypi` (Trusted Publishing), so
+# there is no token to keep. A reviewer approves the environment before anything is uploaded.
+name: release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+rc[0-9]+"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  # The tag names the version, its commit is on main, and ci is green for it.
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 scripts/release_gate.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # The only build. Every later job uses these files.
+  build:
+    needs: [gate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv build
+      - run: scripts/smoke_test.sh
+      - run: uv run --isolated --frozen --only-group release twine check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  # The evidence bundle and the docs snapshot. The image is fixed, because the bundle holds timings.
+  showcase:
+    needs: [gate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.ref_name }}
+      SHOWCASE_CANARY: canary-3f9a7c1e-not-a-secret
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv python install 3.12
+      - run: uv sync --frozen --all-extras
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      # One reading of the clock: both files name the same time.
+      - run: echo "BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      - run: uv run python scripts/build_docs.py --check
+      - run: uv run python scripts/docs_snapshot.py --tag "$TAG" --built-at "$BUILT_AT"
+      - run: uv run python scripts/showcase.py --tag "$TAG" --built-at "$BUILT_AT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: showcase
+          path: showcase-out/
+          if-no-files-found: error
+          retention-days: 30
+
+  # Waits for the reviewer of the environment. It holds the identity token, so it runs no code of ours.
+  publish:
+    needs: [gate, build, showcase]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/project/slowquery-detective/
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  # Safe to run again: a file the release already holds is compared, never replaced.
+  release-assets:
+    needs: [gate, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: showcase
+          path: assets
+      - run: python3 scripts/release_assets.py assets
+        env:
+          GH_TOKEN: ${{ github.token }}
