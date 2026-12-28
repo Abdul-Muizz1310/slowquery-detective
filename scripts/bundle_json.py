@@ -11,10 +11,11 @@ import json
 import posixpath
 import re
 import unicodedata
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import Any, Final, NoReturn, get_args
 from urllib.parse import unquote, urlsplit
 
 from docs_markdown import SECTIONS, Page, headings, links_of, parse, slug_base, slugs, split_page
@@ -22,11 +23,17 @@ from markdown_it.token import Token
 from pydantic import JsonValue
 
 from slowquery_detective.core.bundle import canonical_json, refuse_floats
+from slowquery_detective.core.verdict import VerificationReason
 
 __all__ = [
     "BundleError",
+    "check_files",
+    "check_parity",
+    "check_sizes",
     "load_strict",
+    "scan",
     "validate_docs_snapshot",
+    "validate_envelope",
     "validate_pins",
     "write_rule5",
 ]
@@ -422,3 +429,566 @@ def validate_docs_snapshot(value: JsonValue) -> None:
     for path, tokens in parsed.items():
         for target in links_of(tokens):
             _check_link(path, target, anchors, frozenset(assets), REPOSITORIES[package], tag)
+
+
+# ---------------------------------------------------------------------------
+# The envelope (contract 2 and 4)
+# ---------------------------------------------------------------------------
+
+ENVELOPE_SCHEMA: Final = "muizz.showcase/1"
+PACKAGE: Final = "slowquery-detective"
+MAX_ENVELOPE_BYTES: Final = 1_500_000
+MAX_TEXT_BYTES: Final = 2_000_000
+LAB_LABEL: Final = (
+    "Synthetic lab data. Timings are client wall time on a CI runner against a local container, "
+    "not production latency."
+)
+REQUEST_LABEL: Final = "lab-request-0001"
+STATISTIC: Final = "median and p95 of client wall time"
+MANDATORY_CASES: Final = (
+    "selective_seq_scan",
+    "composite",
+    "join_key",
+    "n_plus_one",
+    "function_index",
+    "honest_refusal",
+)
+_DEC_RE: Final = re.compile(r"-?(0|[1-9][0-9]*)\.[0-9]+")
+_REASONS: Final = frozenset(get_args(VerificationReason))
+
+
+class _Text:
+    """Text that matches a pattern, all of it. One line unless the pattern allows more."""
+
+    def __init__(self, pattern: str = r"[^\n\r]+") -> None:
+        self.pattern = re.compile(pattern)
+
+
+class _Map:
+    """An object with free keys and values of one shape."""
+
+    def __init__(self, value: object) -> None:
+        self.value = value
+
+
+_TEXT: Final = _Text()
+_ANY_TEXT: Final = _Text(r"(?s).*")
+_DEC: Final = _Text(_DEC_RE.pattern)
+_COUNT: Final = "count"  # a whole number, 0 or more
+_OPEN: Final = "open"  # a Postgres plan: checked for {"Plan": {...}} only
+
+
+def _or_null(shape: object) -> tuple[object, None]:
+    return (shape, None)
+
+
+_VERDICT: Final = {
+    "status": _Text("verified|unverified|not_applicable"),
+    "reason": _or_null(_ANY_TEXT),  # P-22 checks which
+    "est_cost_before": _or_null(_DEC),
+    "est_cost_after": _or_null(_DEC),
+}
+_KIND: Final = _Text("index|rewrite|denormalize|partition")
+_RULE_NAME: Final = _Text("[a-z][a-z0-9_]{0,47}")
+_SOURCE: Final = _Text("rules|llm")
+_CATALOG: Final = {
+    "relations": [
+        {
+            "schema_name": _TEXT,
+            "name": _TEXT,
+            "reltuples": _DEC,
+            "relpages": _COUNT,
+            "columns": [{"name": _TEXT, "type": _TEXT, "n_distinct": _or_null(_DEC)}],
+            "indexes": [
+                {
+                    "name": _TEXT,
+                    "keys": [_TEXT],
+                    "unique": bool,
+                    "valid": bool,
+                    "partial": bool,
+                    "method": _TEXT,
+                }
+            ],
+        }
+    ],
+    "functions": [
+        {"name": _TEXT, "arg_type": _TEXT, "volatility": _Text("immutable|stable|volatile")}
+    ],
+}
+_TIMES: Final = {"median_us": _COUNT, "p95_us": _COUNT}
+_CASE: Final = {
+    "id": _Text("[a-z0-9_]+"),
+    "title": _TEXT,
+    "demonstrates": _TEXT,
+    "rows": _Map(_COUNT),
+    "sql": _ANY_TEXT,
+    "parameters": [{"position": _COUNT, "pg_type": _TEXT, "value": _ANY_TEXT, "synthetic": bool}],
+    "fingerprint": {
+        "id": _Text("[0-9a-f]{16}"),
+        "scheme": _COUNT,
+        "canonical_sql": _Text(r"(?s).{1,16384}"),
+    },
+    "plan_before": _or_null(_OPEN),
+    "catalog_facts": _CATALOG,
+    "rule_findings": [
+        {
+            "kind": _KIND,
+            "rule_name": _RULE_NAME,
+            "source": _SOURCE,
+            "rationale": _ANY_TEXT,
+            "confidence": _DEC,
+            "index": _or_null(
+                {
+                    "schema_name": _TEXT,
+                    "table": _TEXT,
+                    "keys": [{"column": _TEXT, "function": _or_null(_TEXT), "descending": bool}],
+                }
+            ),
+        }
+    ],
+    "findings": [
+        {
+            "rule_name": _RULE_NAME,
+            "source": _SOURCE,
+            "kind": _KIND,
+            "origin": _Text("plan|traffic"),
+            "sql": _or_null(_ANY_TEXT),
+            "rationale": _ANY_TEXT,
+            "confidence": _DEC,
+            "verification": _VERDICT,
+            "first_seen": _TEXT,
+            "last_confirmed_at": _TEXT,
+        }
+    ],
+    "hypopg": _or_null(
+        {
+            "finding_index": _COUNT,
+            "version": _TEXT,
+            "est_cost_before": _DEC,
+            "est_cost_after": _DEC,
+            "used_index": bool,
+        }
+    ),
+    "ddl_executed": bool,
+    "plan_after_create_index": _or_null(_OPEN),
+    "est_cost_after_real_index": _or_null(_DEC),
+    "timings": _or_null(
+        {
+            "method": {"runs": _COUNT, "warmup": _COUNT, "statistic": _TEXT, "client": _TEXT},
+            "before_us": _TIMES,
+            "after_us": _or_null(_TIMES),
+        }
+    ),
+    "request": _or_null({"request_label": _TEXT, "calls": _COUNT}),
+}
+
+
+def _first(places: Iterable[str | None]) -> str | None:
+    return next((place for place in places if place), None)
+
+
+def _misfit(value: Any, shape: object, where: str) -> str | None:
+    """Where ``value`` first differs from ``shape``: a key too many or missing, or a wrong type."""
+    if isinstance(shape, tuple):
+        return None if value is None else _misfit(value, shape[0], where)
+    if isinstance(shape, _Text):
+        fits = isinstance(value, str) and shape.pattern.fullmatch(value) is not None
+        return None if fits else where
+    if shape is bool:
+        return None if isinstance(value, bool) else where
+    if shape is _COUNT:
+        whole = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        return None if whole else where
+    if shape is _OPEN:
+        plan = (
+            isinstance(value, dict) and set(value) == {"Plan"} and isinstance(value["Plan"], dict)
+        )
+        return None if plan else where
+    if isinstance(shape, list):
+        if not isinstance(value, list):
+            return where
+        return _first(_misfit(item, shape[0], f"{where}[{k}]") for k, item in enumerate(value))
+    if not isinstance(value, dict):
+        return where
+    prefix = f"{where}." if where else ""
+    if isinstance(shape, _Map):
+        return _first(_misfit(item, shape.value, prefix + key) for key, item in value.items())
+    assert isinstance(shape, dict)
+    if differing := sorted(value.keys() ^ shape.keys()):
+        return prefix + str(differing[0])
+    return _first(_misfit(value[key], item, prefix + key) for key, item in shape.items())
+
+
+_TOP: Final = {
+    "schema": _Text(re.escape(ENVELOPE_SCHEMA)),
+    "package": _Text(PACKAGE),
+    "version": _ANY_TEXT,
+    "tag": _ANY_TEXT,
+    "repository": _Text(re.escape(REPOSITORIES[PACKAGE])),
+    "commit": _Text(COMMIT_RE.pattern),
+    "ci_run_url": _Text(
+        rf"https://github\.com/{re.escape(REPOSITORIES[PACKAGE])}/actions/runs/[0-9]+"
+    ),
+    "built_at": _ANY_TEXT,
+    "tools": {"python": _TEXT, "uv": _TEXT},
+    "engines": {
+        "postgres": _TEXT,
+        "hypopg": _or_null(_TEXT),
+        "sqlglot": _TEXT,
+        "pydantic": _TEXT,
+        "sqlalchemy": _TEXT,
+        "asyncpg": _TEXT,
+        "fastapi": _TEXT,
+    },
+    "engine_settings": {
+        "random_page_cost": _TEXT,
+        "effective_cache_size": _TEXT,
+        "work_mem": _TEXT,
+        "max_parallel_workers_per_gather": _TEXT,
+        "jit": _TEXT,
+    },
+    "machine": {
+        "label": _TEXT,
+        "os": _TEXT,
+        "cpu_model": _TEXT,
+        "runner_image": _TEXT,
+        "cores": _COUNT,
+        "memory_mb": _COUNT,
+    },
+}
+_FILE: Final = {
+    "path": _TEXT,
+    "bytes": _COUNT,
+    "sha256": _Text("[0-9a-f]{64}"),
+    "media_type": _Text("application/zip"),
+}
+
+
+class _CaseChecks:
+    """Contract 4.4, 4.5 and 9.2.1 for one case whose shape is right."""
+
+    def __init__(self, case: dict[str, Any], asyncpg: str, built_at: str) -> None:
+        self.case = case
+        self.asyncpg = asyncpg
+        self.built_at = built_at
+        self.findings: list[dict[str, Any]] = case["findings"]
+        self.rules: list[dict[str, Any]] = case["rule_findings"]
+        self.verified = [
+            k for k, f in enumerate(self.findings) if f["verification"]["status"] == "verified"
+        ]
+
+    def fail(self, rule: str, what: str, case_id: str = "P-28") -> NoReturn:
+        prefix = f"{rule}: " if rule else ""
+        raise BundleError(case_id, f"{prefix}{self.case['id']}: {what}")
+
+    def run(self) -> None:
+        self._own_rules()
+        self._verdicts()
+        self._request()
+        self._hypopg()
+        self._after_the_index()
+        self._demonstrates()
+
+    def _own_rules(self) -> None:
+        """28b, 28h and 28i: fixed texts, positions and times."""
+        for k, parameter in enumerate(self.case["parameters"]):
+            if parameter["position"] != k + 1 or not parameter["synthetic"]:
+                self.fail("28h", f"parameters[{k}]")
+        for k, rule in enumerate(self.rules):
+            if (rule["kind"] == "index") != (rule["index"] is not None):
+                self.fail("28h", f"rule_findings[{k}].index")
+        for k, finding in enumerate(self.findings):
+            if (finding["kind"] == "index") != (finding["sql"] is not None):
+                self.fail("28h", f"findings[{k}].sql")
+            if {finding["first_seen"], finding["last_confirmed_at"]} != {self.built_at}:
+                self.fail("28i", f"findings[{k}] is not of built_at")
+        if self.case["plan_before"] is None and self.case["id"] != "n_plus_one":
+            self.fail("28h", "plan_before")
+        if (timings := self.case["timings"]) is not None:
+            method = timings["method"]
+            if method["statistic"] != STATISTIC or method["client"] != f"asyncpg {self.asyncpg}":
+                self.fail("28b", "timings.method")
+            if method["runs"] < 30:
+                self.fail("28h", "timings.method.runs")
+
+    def _verdicts(self) -> None:
+        """28d, P-10 and P-22: what each verdict may carry."""
+        for k, finding in enumerate(self.findings):
+            verdict = finding["verification"]
+            costs = [verdict["est_cost_before"], verdict["est_cost_after"]]
+            if (verdict["status"] == "not_applicable") != (finding["kind"] != "index"):
+                self.fail("28d", f"findings[{k}].verification.status")
+            if verdict["status"] == "unverified":
+                if verdict["reason"] not in _REASONS:
+                    self.fail("", f"findings[{k}].verification.reason", "P-22")
+            elif verdict["reason"] is not None:
+                self.fail("28d", f"findings[{k}].verification.reason")
+            if verdict["status"] == "not_applicable" and costs != [None, None]:
+                self.fail("28d", f"findings[{k}] has costs")
+        if len(self.verified) > 1:
+            self.fail("28d", "two verified findings")
+
+    def _request(self) -> None:
+        """28c, and 28b for the label."""
+        request = self.case["request"]
+        if self.case["id"] != "n_plus_one":
+            if request is not None:
+                self.fail("28c", "request")
+            return
+        empty = ("plan_before", "hypopg", "plan_after_create_index", "timings")
+        for key in empty:
+            if self.case[key] is not None:
+                self.fail("28c", key)
+        if request is None or request["calls"] != 25:
+            self.fail("28c", "request.calls")
+        if request["request_label"] != REQUEST_LABEL:
+            self.fail("28b", "request.request_label")
+        if self.case["ddl_executed"] or any(self.case["catalog_facts"].values()):
+            self.fail("28c", "ddl_executed or catalog_facts")
+        if [rule["rule_name"] for rule in self.rules] != ["n_plus_one"]:
+            self.fail("28c", "rule_findings")
+
+    def _hypopg(self) -> None:
+        """28e and P-10: the check that the finding reports is the one recorded."""
+        hypopg = self.case["hypopg"]
+        with_costs = [
+            k
+            for k, finding in enumerate(self.findings)
+            if finding["kind"] == "index" and finding["verification"]["est_cost_after"] is not None
+        ]
+        if (hypopg is None) != (not with_costs):
+            self.fail("28e", "hypopg")
+        if hypopg is None:
+            return
+        if hypopg["finding_index"] != (self.verified or with_costs)[0]:
+            self.fail("28e", "hypopg.finding_index")
+        verdict = self.findings[hypopg["finding_index"]]["verification"]
+        for key in ("est_cost_before", "est_cost_after"):
+            if hypopg[key] != verdict[key]:
+                self.fail("28e", f"hypopg.{key}")
+        lower = Decimal(hypopg["est_cost_after"]) < Decimal(hypopg["est_cost_before"])
+        if self.verified and not (hypopg["used_index"] and lower):
+            self.fail("", "a verified index that the planner did not use, or not for less", "P-10")
+
+    def _after_the_index(self) -> None:
+        """28f and P-11: a verified index was built, and only a verified one."""
+        after = {
+            "plan_after_create_index": self.case["plan_after_create_index"],
+            "est_cost_after_real_index": self.case["est_cost_after_real_index"],
+        }
+        timings = self.case["timings"]
+        if (timings is not None) != any(f["kind"] == "index" for f in self.findings):
+            self.fail("28f", "timings")
+        if timings is not None:
+            after["timings.after_us"] = timings["after_us"]
+        if self.verified and not self.case["ddl_executed"]:
+            self.fail("", "the verified index was not built", "P-11")
+        if self.case["ddl_executed"] and not self.verified:
+            self.fail("28f", "ddl_executed")
+        for key, value in after.items():
+            if (value is not None) != bool(self.verified):
+                self.fail("28f", key)
+
+    # -- 28g: what each mandatory case must show ---------------------------------
+
+    def _candidate(self, rule: str | None, table: str) -> list[tuple[str, str | None, bool]]:
+        for found in self.rules:
+            index = found["index"]
+            if index is not None and index["table"] == table and rule in (None, found["rule_name"]):
+                return [(k["column"], k["function"], k["descending"]) for k in index["keys"]]
+        return []
+
+    def _verdict_of(self, rule: str) -> dict[str, Any]:
+        for finding in self.findings:
+            if finding["rule_name"] == rule:
+                verdict: dict[str, Any] = finding["verification"]
+                return verdict
+        self.fail("28g", f"no finding of {rule}")
+
+    def _need(self, holds: bool, what: str) -> None:
+        if not holds:
+            self.fail("28g", what)
+
+    def _demonstrates(self) -> None:
+        check = getattr(self, f"_shows_{self.case['id']}", None)
+        if check is not None:
+            check()
+
+    def _shows_selective_seq_scan(self) -> None:
+        self._need(
+            self._candidate("selective_seq_scan", "customers") == [("email", None, False)],
+            "the candidate",
+        )
+        self._need(bool(self.verified), "it is not verified")
+        plan = self.case["plan_before"]["Plan"]
+        self._need(self.case["rows"].get("lab.customers") == 50_000, "rows")
+        self._need((plan.get("Node Type"), plan.get("Plan Rows")) == ("Seq Scan", 1), "plan_before")
+        after = self.case["plan_after_create_index"]["Plan"]
+        self._need(after.get("Node Type") == "Index Scan", "plan_after_create_index")
+        timings = self.case["timings"]
+        self._need(
+            timings["after_us"]["median_us"] < timings["before_us"]["median_us"], "the medians"
+        )
+
+    def _shows_composite(self) -> None:
+        keys = [("customer_id", None, False), ("status", None, False), ("created_at", None, True)]
+        self._need(self._candidate(None, "orders") == keys, "the candidate")
+        self._need(sum(rule["index"] is not None for rule in self.rules) == 1, "one candidate")
+        self._need(bool(self.verified), "it is not verified")
+
+    def _shows_join_key(self) -> None:
+        self._need(
+            self._candidate("join_key_index", "orders") == [("customer_id", None, False)],
+            "the join key",
+        )
+        self._need(self._verdict_of("join_key_index")["status"] == "verified", "it is not verified")
+        country = self._verdict_of("selective_seq_scan")
+        self._need(
+            (country["status"], country["reason"]) == ("unverified", "low_selectivity"),
+            "the country index",
+        )
+
+    def _shows_function_index(self) -> None:
+        self._need(
+            self._candidate("function_in_where", "customers") == [("email", "lower", False)],
+            "the candidate",
+        )
+        self._need(
+            self._verdict_of("function_in_where")["status"] == "verified", "it is not verified"
+        )
+
+    def _shows_honest_refusal(self) -> None:
+        self._need(
+            self._candidate("selective_seq_scan", "orders") == [("status", None, False)],
+            "the candidate",
+        )
+        verdict = self._verdict_of("selective_seq_scan")
+        self._need(
+            (verdict["status"], verdict["reason"]) == ("unverified", "low_selectivity"),
+            "the verdict",
+        )
+        self._need(
+            None not in (verdict["est_cost_before"], verdict["est_cost_after"]), "both costs"
+        )
+
+
+def _check_cases(cases: list[Any], asyncpg: str, built_at: str) -> None:
+    names = [str(case.get("id")) if isinstance(case, dict) else "" for case in cases]
+    for mandatory in MANDATORY_CASES:
+        if mandatory not in names:
+            raise BundleError("P-02", mandatory)
+    for case, name in zip(cases, names, strict=True):
+        if (where := _misfit(case, _CASE, "")) is not None:
+            raise BundleError("P-28", f"28h: {name}: {where}")
+    first, optional = names[: len(MANDATORY_CASES)], names[len(MANDATORY_CASES) :]
+    if first != list(MANDATORY_CASES) or len(set(names)) < len(names):
+        raise BundleError("P-28", "28a: the mandatory cases come first, each once")
+    if optional != sorted(optional):
+        raise BundleError("P-28", "28a: the optional cases are not sorted")
+    for case in cases:
+        _CaseChecks(case, asyncpg, built_at).run()
+
+
+def validate_envelope(value: JsonValue) -> None:
+    """Check a slowquery bundle against the contract, before anything is uploaded.
+
+    Raises:
+        BundleError: the first rule it breaks: the producer case, and the case and field at fault.
+    """
+    keys = (*_TOP, "files", "payload")
+    envelope: dict[str, Any] = _closed("P-35", value, keys, "")
+    version, tag = envelope["version"], envelope["tag"]
+    if (where := _misfit({key: envelope[key] for key in _TOP}, _TOP, "")) is not None:
+        raise BundleError("P-35", where)
+    if VERSION_RE.fullmatch(version) is None:
+        raise BundleError("P-09", "version")
+    if tag != f"v{version}":
+        raise BundleError("P-09", "tag")
+    if not is_timestamp(envelope["built_at"]):
+        raise BundleError("P-06", "built_at")
+    if (where := _misfit(envelope["files"], [_FILE], "files")) is not None:
+        raise BundleError("P-36", where)
+    wheel = f"slowquery_detective-{version}-py3-none-any.whl"
+    if len(envelope["files"]) != 1:
+        raise BundleError("P-36", "files: one wheel and nothing else")
+    if envelope["files"][0]["path"] != wheel:
+        raise BundleError("P-36", "files[0].path")
+
+    payload = _closed(
+        "P-35", envelope["payload"], ("kind", "library_version", "lab_label", "cases"), "payload"
+    )
+    if payload["kind"] != "slowquery":
+        raise BundleError("P-35", "payload.kind")
+    if payload["library_version"] != version:
+        raise BundleError("P-35", "payload.library_version")
+    if payload["lab_label"] != LAB_LABEL:
+        raise BundleError("P-28", "28b: payload.lab_label")
+    if not isinstance(payload["cases"], list):
+        raise BundleError("P-35", "payload.cases")
+    _check_cases(payload["cases"], envelope["engines"]["asyncpg"], envelope["built_at"])
+
+
+def check_files(envelope: Mapping[str, Any], files: Mapping[str, bytes]) -> None:
+    """P-03: ``files`` are the assets the envelope lists, byte for byte."""
+    listed = {entry["path"]: entry for entry in envelope["files"]}
+    for path in sorted(listed.keys() ^ files.keys()):
+        raise BundleError("P-03", path)
+    for path, data in files.items():
+        entry = listed[path]
+        if (entry["bytes"], entry["sha256"]) != (len(data), hashlib.sha256(data).hexdigest()):
+            raise BundleError("P-03", path)
+
+
+def check_sizes(envelope: bytes, docs: bytes) -> None:
+    """P-08: the ceilings of the text that the site loads."""
+    if len(envelope) > MAX_ENVELOPE_BYTES:
+        raise BundleError("P-08", f"the envelope has {len(envelope)} bytes")
+    if len(envelope) + len(docs) > MAX_TEXT_BYTES:
+        raise BundleError("P-08", f"envelope and docs have {len(envelope) + len(docs)} bytes")
+
+
+def check_parity(envelope: Mapping[str, Any], pins: Mapping[str, Any]) -> None:
+    """P-24: the engines that decide a result are the ones a browser will load."""
+    for engine, version in pins["engines"].items():
+        if envelope["engines"][engine] != version:
+            raise BundleError("P-24", f"{engine} {envelope['engines'][engine]}, pinned {version}")
+
+
+# ---------------------------------------------------------------------------
+# The scan (contract 9.3)
+# ---------------------------------------------------------------------------
+
+CANARY_VARIABLE: Final = "SHOWCASE_CANARY"
+_PATTERNS: Final = {
+    "S-1": re.compile(r"[a-z][a-z0-9+.-]*://(?!user:pass(?:word)?@)[^\s/:@]+:[^\s/@]+@"),
+    "S-2": re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\."),
+    "S-3": re.compile(r"Bearer [A-Za-z0-9._~+/-]{20,}"),
+    "S-4": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    "S-5": re.compile(r"/home/|/Users/|/runner/|C:\\"),
+}
+_PLACES: Final = ("HOME", "RUNNER_TEMP", "GITHUB_WORKSPACE")
+_SECRET_NAME_RE: Final = re.compile(
+    r"token|secret|key|pass|pwd|credential|dsn|database_url|auth|cookie|session", re.IGNORECASE
+)
+
+
+def scan(text: str, env: Mapping[str, str]) -> None:
+    """P-14: look for secrets, machine paths and the canary in what is about to be published.
+
+    Raises:
+        BundleError: with the number of the pattern, never with what matched.
+    """
+    canary = env.get(CANARY_VARIABLE)
+    if not canary:
+        raise BundleError("P-14", f"{CANARY_VARIABLE} is not set")
+    for name, pattern in _PATTERNS.items():
+        if pattern.search(text):
+            raise BundleError("P-14", name)
+    places = [env.get(name, "") for name in _PLACES] + [str(Path.cwd())]
+    if any(len(place) > 1 and place in text for place in places):
+        raise BundleError("P-14", "S-5")
+    if canary in text:
+        raise BundleError("P-14", "S-7")
+    for name, value in env.items():
+        if _SECRET_NAME_RE.search(name) and len(value) >= 8 and value in text:
+            raise BundleError("P-14", "S-6")

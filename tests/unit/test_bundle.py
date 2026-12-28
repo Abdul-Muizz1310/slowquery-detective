@@ -198,7 +198,7 @@ def test_the_optional_case_may_be_missing() -> None:
 @pytest.mark.parametrize(
     ("name", "change", "item"),
     [
-        ("composite", lambda c: c.update(id="selective_seq_scan"), "28a"),
+        ("in_list_collapse", lambda c: c.update(id="composite"), "28a"),
         ("in_list_collapse", lambda c: c.update(id="Bad-Id"), "28"),
         ("composite", lambda c: c["timings"]["method"].update(statistic="mean"), "28b"),
         ("composite", lambda c: c["timings"]["method"].update(client="psycopg 3"), "28b"),
