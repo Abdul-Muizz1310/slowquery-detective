@@ -6,6 +6,11 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+
+from slowquery_detective.core.catalog import CatalogFacts
+from slowquery_detective.core.ddl import IndexCandidate
+from slowquery_detective.core.fingerprint import fingerprint
+from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.core.verdict import (
     Finding,
     Probe,
@@ -15,11 +20,6 @@ from slowquery_detective.core.verdict import (
     one_index_per_table,
     selectivity_guard,
 )
-
-from slowquery_detective.core.catalog import CatalogFacts
-from slowquery_detective.core.ddl import IndexCandidate
-from slowquery_detective.core.fingerprint import fingerprint
-from slowquery_detective.core.rules.base import Suggestion
 from tests.rule_contexts import candidate, relation
 
 

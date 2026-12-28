@@ -12,8 +12,6 @@ from typing import Any
 
 import asyncpg
 import pytest
-from slowquery_detective.core.verdict import Finding, VerifySettings
-from slowquery_detective.verify import verify_suggestions
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
@@ -30,8 +28,10 @@ from slowquery_detective.core.rules.base import (
     RuleSettings,
     Suggestion,
 )
+from slowquery_detective.core.verdict import Finding, VerifySettings
 from slowquery_detective.explain import ExplainJob, ExplainOptions, ExplainWorker
 from slowquery_detective.store import InMemoryStoreWriter
+from slowquery_detective.verify import verify_suggestions
 from tests.lab_candidates import LAB_1, LAB_5
 from tests.rule_contexts import candidate
 
