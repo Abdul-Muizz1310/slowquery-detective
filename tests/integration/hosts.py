@@ -25,7 +25,7 @@ class PlatformAuth:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             token = dict(scope["headers"]).get(b"authorization")
-            principal = "bastion" if token == b"Bearer platform" else None
+            principal = "gateway" if token == b"Bearer platform" else None
             scope.setdefault("state", {})["principal"] = principal
         await self.app(scope, receive, send)
 
@@ -37,7 +37,7 @@ async def authorize(request: Request) -> bool:
 
 def trust_request(request: Request) -> bool:
     """Whose ``X-Request-Id`` counts. Synchronous: it only reads what the middleware set."""
-    return request.state.principal == "bastion"
+    return request.state.principal == "gateway"
 
 
 def inkthread_host(engine: AsyncEngine, **install_options: Any) -> FastAPI:

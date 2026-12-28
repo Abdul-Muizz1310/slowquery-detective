@@ -76,6 +76,16 @@ async def test_DOC_05_the_examples_run(page: Page, database: str) -> None:
     await dispose(namespace)
 
 
+@pytest.mark.parametrize(
+    "path", ["guides/testing.md", "getting-started/follow-a-request.md"], ids=str
+)
+async def test_an_example_for_a_test_suite_passes_twice(path: str, database: str) -> None:
+    """A suite runs again and again, and the variable of the real store may be set."""
+    [page] = [page for page in PAGES if page.path == path]
+    for _ in range(2):
+        await dispose(await run(page, {"__name__": "docs", "app": FastAPI()}))
+
+
 def test_DOC_05_most_guides_have_an_example_that_runs() -> None:
     assert len(PAGES) >= 11
     assert {"getting-started/first-slow-query.md", "getting-started/follow-a-request.md"} <= {

@@ -16,6 +16,8 @@ import build_docs
 import pytest
 from docs_markdown import Fence, Page, fences, links, pages, parse, prose, read_page
 
+from slowquery_detective import LlmConfig, SlowquerySettings
+
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "docs" / "site"
 README = ROOT / "README.md"
@@ -339,6 +341,52 @@ def test_the_log_page_lists_every_event() -> None:
     assert set(rows) == set(events), set(rows) ^ set(events)
     for event, called in events.items():
         assert "?" in called or rows[event] in called, (event, called)
+
+
+# ---------------------------------------------------------------------------
+# What a stranger must not trip over
+# ---------------------------------------------------------------------------
+
+USER_TEXTS = {
+    **{page.path: page.body for page in by_path.values()},
+    "README.md": (ROOT / "README.md").read_text(encoding="utf-8"),
+}
+
+
+def test_no_page_names_a_service_of_ours() -> None:
+    for name, text in USER_TEXTS.items():
+        assert not re.search(r"bastion|paper-trail|inkthread|magpie|inkprint", text), name
+
+
+def test_every_install_line_gets_the_version_it_describes() -> None:
+    """Before the final release a plain install gives 0.2, which has another API."""
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    newest = re.search(r"^## (\S+) - ", changelog, re.MULTILINE)
+    assert newest is not None
+    lines = [
+        (name, line)
+        for name, text in USER_TEXTS.items()
+        for line in re.findall(r"^(?:pip install|uv add) .*slowquery-detective.*$", text, re.M)
+    ]
+    assert {name for name, _ in lines} >= {"README.md", "index.md"}
+    if "rc" in newest[1]:
+        for name, line in lines:
+            assert f"=={newest[1]}" in line, (name, line)
+
+
+def test_every_variable_on_a_page_exists() -> None:
+    """Another name with our prefix logs a warning, so no example may suggest one."""
+    known = {
+        f"{model.model_config.get('env_prefix', '')}{field}".upper()
+        for model in (SlowquerySettings, LlmConfig)
+        for field in model.model_fields
+    }
+    for name, text in USER_TEXTS.items():
+        used = set(re.findall(r"\bSLOWQUERY_[A-Z0-9_]*[A-Z0-9]\b", text)) - known
+        used -= {"SLOWQUERY_BOUNDS_REPORT"}  # read by our own benchmark
+        if name == "changelog.md":
+            continue  # it names what older releases read
+        assert not used, (name, used)
 
 
 # ---------------------------------------------------------------------------
