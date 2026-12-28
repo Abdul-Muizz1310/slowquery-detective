@@ -2,11 +2,15 @@
 
 A traffic rule: it reads how often one trusted request ran the statement, never a
 plan. Fifty requests with one call each are ordinary traffic.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
 
 from slowquery_detective.core.rules.base import RuleContext, Suggestion
+
+__all__: list[str] = []
 
 
 class NPlusOne:

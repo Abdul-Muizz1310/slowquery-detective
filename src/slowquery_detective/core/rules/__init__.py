@@ -3,6 +3,8 @@
 ``base`` holds the rule API and the engine, ``compose`` builds index
 candidates, ``plan_text`` reads the expressions of a plan, and each other
 module holds one rule.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations

@@ -2,6 +2,8 @@
 
 Pure data: ``catalog_lookup`` fills it from the system catalogs, and the
 browser replay fills it from recorded JSON.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -9,6 +11,8 @@ from __future__ import annotations
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
+
+__all__: list[str] = []
 
 
 class _Facts(BaseModel):

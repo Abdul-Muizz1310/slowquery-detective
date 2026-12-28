@@ -4,6 +4,8 @@
 below and passes ``slowquery_detective.testing.check_store_contract``.
 ``InMemoryStoreWriter`` keeps everything in the process: the default, for local
 use and tests. ``PostgresStoreWriter`` (``pg_store``) keeps it in Postgres.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ from slowquery_detective.core.schemas import (
 )
 from slowquery_detective.core.verdict import Finding
 from slowquery_detective.recorder import Batch, FingerprintDelta, RequestDelta
+
+__all__: list[str] = []
 
 RECENT_SAMPLES: Final = 20
 

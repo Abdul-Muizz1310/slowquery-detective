@@ -2,6 +2,8 @@
 
 The worker calls this on the EXPLAIN connection, inside the job's read-only
 transaction, for the relations of one plan. Facts are cached per relation.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ from slowquery_detective.core.catalog import (
 )
 from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.query import ColumnRef, OrderKey, ParsedQuery, Predicate
+
+__all__: list[str] = []
 
 MAX_CACHED: Final = 512
 CACHE_TTL_S: Final = 300.0

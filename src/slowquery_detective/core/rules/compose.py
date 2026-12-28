@@ -1,4 +1,7 @@
-"""The index composer: one candidate from what a statement asks of a table (spec 08, section 8.4)."""
+"""The index composer: one candidate from what a statement asks of a table (spec 08, section 8.4).
+
+Internal: not part of the public API.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,8 @@ from slowquery_detective.core.ddl import IndexCandidate, IndexKey
 from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.query import ParsedQuery, Predicate, TableRef
 from slowquery_detective.core.rules.plan_text import applied_columns
+
+__all__: list[str] = []
 
 MAX_KEYS: Final = 3
 _EQUALITY: Final = ("eq", "in", "is_null")

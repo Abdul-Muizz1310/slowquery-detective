@@ -11,6 +11,8 @@ keeps serving the host and holds pending data, bounded by :func:`merge_batches`.
 It tries again on a flush that has data or on a read, at most once per step of
 the back-off, and logs the outage as :class:`~slowquery_detective.logs.OutageLog`
 says (spec 08, section 13.3).
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -46,6 +48,8 @@ from slowquery_detective.recorder import (
 )
 from slowquery_detective.store import StoreWriter, to_datetime
 from slowquery_detective.tagging import spawn_untagged
+
+__all__: list[str] = []
 
 _LOG = logging.getLogger("slowquery_detective.runtime")
 

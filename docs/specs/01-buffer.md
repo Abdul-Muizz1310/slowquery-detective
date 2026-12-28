@@ -1,5 +1,7 @@
 # 01 — Ring buffer & percentile computation
 
+> 0.3 replaces this spec. Read [`08-v0.3.md`](08-v0.3.md); this file stays for its history.
+
 ## Goal
 
 Keep a sliding 60-second window of query durations per fingerprint so the middleware can compute p50/p95/p99 on demand without any external state store. Memory must stay bounded even under sustained high QPS per fingerprint. Threading must be safe because SQLAlchemy event hooks fire on whichever worker thread executed the cursor.

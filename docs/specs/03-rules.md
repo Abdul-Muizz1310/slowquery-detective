@@ -1,5 +1,7 @@
 # 03 — Rules engine
 
+> 0.3 replaces this spec. Read [`08-v0.3.md`](08-v0.3.md); this file stays for its history.
+
 > **0.2.0 note:** plans now come from `EXPLAIN (FORMAT JSON)` without `ANALYZE` (see
 > [`07-fleet-observability.md`](07-fleet-observability.md) §EXPLAIN), so `Actual …` fields are
 > absent and rules decide on the planner's estimates. The worker now calls the rules with the

@@ -3,6 +3,8 @@
 Every identifier is quoted, every statement is one ``CREATE INDEX CONCURRENTLY
 IF NOT EXISTS``, and :func:`check_create_index` re-reads a rendered statement
 with a parser before it is stored.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from sqlglot import exp
 
 from slowquery_detective.core.fingerprint import quiet_parse
 from slowquery_detective.core.query import column_of
+
+__all__: list[str] = []
 
 MAX_NAME_BYTES: Final = 63  # NAMEDATALEN - 1
 _CUT_NAME_BYTES: Final = 54  # leaves room for "_" and 8 hex characters

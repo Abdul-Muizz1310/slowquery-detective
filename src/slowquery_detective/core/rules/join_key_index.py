@@ -1,4 +1,7 @@
-"""Rule: a join whose key has no index on the side that is read in full (spec 08, section 8.5)."""
+"""Rule: a join whose key has no index on the side that is read in full (spec 08, section 8.5).
+
+Internal: not part of the public API.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +15,8 @@ from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.rules.base import RuleContext, Suggestion, leads_an_index
 from slowquery_detective.core.rules.compose import indexable, walk
 from slowquery_detective.core.rules.plan_text import equal_columns, scans_by_alias
+
+__all__: list[str] = []
 
 _JOINS: Final = ("Hash Join", "Merge Join", "Nested Loop")
 

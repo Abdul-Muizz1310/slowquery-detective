@@ -15,6 +15,8 @@ Because a plan made with real parameters prints their values, everything that
 leaves the worker (the stored plan and the plan sent to an LLM) is scrubbed by
 :func:`~slowquery_detective.core.scrub.scrub_plan`. A driver error is logged by
 class and SQLSTATE only: its message can quote a parameter.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -61,6 +63,8 @@ from slowquery_detective.store import StoreWriter
 from slowquery_detective.store_url import normalise_store_url
 from slowquery_detective.tagging import spawn_untagged
 from slowquery_detective.verify import Verifier, explain, read_only, read_plan
+
+__all__: list[str] = []
 
 _LOG = logging.getLogger("slowquery_detective.explain")
 

@@ -22,6 +22,8 @@ static shared secret (``SLOWQUERY_PLATFORM_TOKEN`` / ``X-Platform-Token``) is
 gone; a host that wants a token check puts it in the hook. Authorization is a
 router-level dependency, so FastAPI runs it before it validates query
 parameters and an unauthorized caller gets 403, never 422.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -91,6 +93,8 @@ from slowquery_detective.tagging import (
 
 if TYPE_CHECKING:
     from slowquery_detective.llm import ModelFallback
+
+__all__: list[str] = []
 
 _LOG = logging.getLogger("slowquery_detective.fastapi")
 

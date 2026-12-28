@@ -1,30 +1,104 @@
 # Changelog
 
-All notable changes to this project are documented here. The format follows
-[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/).
+Each release lists its breaking changes first. Versions follow [Semantic Versioning](https://semver.org/):
+before 1.0, a minor release may break the public API.
 
-## [Unreleased]
+## 0.3.0rc1 - 2026-12-28
+
+A release candidate. Suggested indexes are now checked against the planner before you see them, request ids
+count only when you trust the caller, and the core runs without a web framework.
+
+### Breaking
+
+- `install()` returns a `Detective` with `settings`, `store`, `flush()` and `status()`. It returned `None`.
+- A request id counts only once it is trusted, and the default is to trust none. Pass
+  `trust_request=`, call `trust_current_request()`, or set `SLOWQUERY_TRUST_ALL_REQUEST_IDS=true` for the 0.2
+  behavior.
+- `sample_rate` applies to every statement outside a trusted request. 0.2 recorded every statement that carried
+  an id.
+- `authorize` may be a plain function or an async one.
+- `httpx` moved to the `llm` extra. `LlmConfig` needs `models` and `api_key`; it loses `enabled`,
+  `model_primary`, `model_fast`, `model_fallback` and `per_fingerprint_cooldown_seconds`, and gains
+  `calls_per_hour` and `cooldown_s`.
+- `StoreWriter` has a new interface: plans and suggestions belong to a service, lists are paged, and the 0.2
+  methods are gone. `slowquery_detective.testing.check_store_contract` checks an implementation.
+- An engine belongs to one app. A second app that installs on it gets a `ValueError`.
+- Internal modules moved: `fingerprint`, `plan_scrub`, `schemas`, `rules`, `middleware`, `router` and
+  `llm_explainer` are gone. The public names are in the package root, `core`, `tagging`, `testing`, `verify`
+  and `errors`.
+- Loggers are named `slowquery_detective.*`, and so is every event.
+- The `fastapi` extra lists `fastapi` only.
+- `app.state` holds the handle as `slowquery`. `slowquery_runtime`, `slowquery_store`, `slowquery_worker` and
+  `slowquery_buffer` are gone.
+
+To upgrade from 0.2:
+
+1. Pin `slowquery-detective[fastapi,postgres]==0.3.0rc1`.
+2. Pass `trust_request=`, a plain function that reads what your auth layer already verified. An async function
+   raises `TypeError`. Without it, no request ids are recorded.
+3. Move the values you computed in code to `SLOWQUERY_*` variables, or keep the arguments.
+4. `current_request_id`, `request_scope` and `slowquery_detective.tagging.RequestIdMiddleware` keep their
+   import paths.
+5. Rename loggers in your logging configuration to `slowquery_detective.*`.
+6. The first start migrates the store to schema version 2 in one transaction. Statistics stay; stored plans and
+   suggestions are dropped and collected again. A 0.2.1 instance that still runs keeps reading, and keeps
+   writing statistics; its plan and suggestion writes fail and are logged.
+7. Fingerprint ids change. Old rows leave with the retention period.
+8. The 0.2 routes stay, and leave out index suggestions that are not verified. The `/v1` routes show them all,
+   with verdicts and costs.
+9. A reader that may reach another process than the one that ran a statement waits
+   `SLOWQUERY_FLUSH_INTERVAL_S` plus 1 second first.
+10. Run `CREATE EXTENSION hypopg` on the database to get verified suggestions.
+11. `SLOWQUERY_ENABLED=false` turns the library off without a code change.
+
+### Added
+
+- Index suggestions are verified with HypoPG when the extension is installed: the planner must choose the index
+  and save at least half of the estimated cost. Each suggestion carries a verdict, a reason and both costs.
+- `SlowquerySettings` and a `SLOWQUERY_*` variable for every option, with a kill switch.
+- `GET {mount_path}/v1/queries`, `/v1/queries/{id}`, `/v1/requests/{id}` and `/v1/status`, with cursors, filters
+  and a JSON Schema.
+- `slowquery_detective.core`: fingerprints, plans, rules and schemas with only `sqlglot` and `pydantic`, and
+  `replay_json` for a browser.
+- `slowquery_detective.testing`: `drain`, `request_statements` and `check_store_contract`.
+- `slowquery_detective.verify.verify_suggestions` checks suggestions in process.
+- `install(rules=...)` takes rules of your own.
 
 ### Changed
 
-- Fingerprint scheme 2: every fingerprint id changes. A tokenizer removes the literals before sqlglot
-  reads a statement, lists collapse in the form SQLAlchemy emits for asyncpg and psycopg, quoted
-  identifiers keep their case, and a utility statement keeps its keywords and object names. The id is
-  the first 16 hex characters of a SHA-256 of the canonical text.
-- `slowquery_detective.core.fingerprint()` returns a `Fingerprint` instead of a tuple, and takes
-  `dialect` as a keyword that accepts `"postgres"` only.
-- EXPLAIN jobs exist only for reads the library parsed that take no row lock, so the parameters of a
-  slow write are never queued.
-- `sqlglot` is `>=30.34.0,<31`: 30.34.0 is the lowest version that gives the tested ids.
+- Fingerprint scheme 2: every fingerprint id changes. A tokenizer removes the literals before sqlglot reads a
+  statement, lists collapse in the form SQLAlchemy emits for asyncpg and psycopg, quoted identifiers keep
+  their case, and a utility statement keeps its keywords and object names.
+- The store has schema version 2, with migrations that run under an advisory lock.
+- Rules read real plans, the catalog and the parsed statement. `seq_scan_large_table` is
+  `selective_seq_scan`, `missing_fk_index` is `join_key_index`, and `n_plus_one_suspicion` is `n_plus_one`, which
+  now counts the calls of one trusted request.
+- Suggested DDL is always `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, quoted and with its schema.
+- `EXPLAIN` runs on a private connection, in a read-only transaction with timeouts that always rolls back.
+- `applied_at` is always `null` on the 0.2 routes. Model suggestions have the rule name `llm_fallback`.
+- `sqlglot` is `>=30.34.0,<31`.
+
+### Removed
+
+- The default model slugs of the LLM fallback. `minimax/minimax-m3.1-flash:free` left OpenRouter on 2026-10-26,
+  and its tier then answered 404. Name the models you want.
 
 ### Fixed
 
-- `LlmConfig.model_fast` defaults to `xingchen-agi/xing4.0-29b-a4b:free`: the previous default,
-  `minimax/minimax-m3.1-flash:free`, left OpenRouter on 2026-10-26, so the fast tier answered 404
-  and the cascade skipped to the fallback.
+- Two workers that wrote the suggestions of one statement at once could leave both sets, or deadlock.
+- An index on a wrong table, an unquoted name or an expression Postgres rejects is no longer suggested.
+- The store outage no longer logs a traceback every two seconds.
+- In-process maps are bounded, and percentiles and batches are computed off the event loop.
 
-## [0.2.1] - 2026-10-20
+### Security
+
+- Anyone could write rows under a request id of their choice. An id is now stored only when the host trusts the
+  request.
+- Passwords in `ALTER ROLE`, values in `SET` and paths in `COPY` no longer reach the store or a log.
+- An index proposed by a model is read, checked against the catalog and written again by the library. Its text
+  never reaches the database.
+
+## 0.2.1 - 2026-10-20
 
 ### Added
 
@@ -35,12 +109,10 @@ All notable changes to this project are documented here. The format follows
   id must pass the `X-Request-Id` rule: an invalid id raises `ValueError`, a non-`str` raises
   `TypeError`. This replaces setting the library's private context variable.
 
-## [0.2.0] - 2026-10-20
+## 0.2.0 - 2026-10-20
 
 Fleet observability: install the library in every backend, keep what it sees in the service's own
-Postgres, and ask any service which queries one request caused. Spec:
-[`docs/specs/07-fleet-observability.md`](docs/specs/07-fleet-observability.md). Upstreams the four
-shims slowquery-demo-backend carried (its `docs/DEVIATIONS.md` §8).
+Postgres, and ask any service which queries one request caused.
 
 ### Breaking
 
@@ -117,7 +189,7 @@ shims slowquery-demo-backend carried (its `docs/DEVIATIONS.md` §8).
 - CI measures branch coverage, runs the unit and Postgres tiers together, and fails any module under
   85 %.
 
-## [0.1.1] - 2026-10-20
+## 0.1.1 - 2026-10-20
 
 The fixes made on `main` since 0.1.0, released. 0.1.0 shipped the dashboard router and the store as
 stubs that raised `NotImplementedError`; 0.1.1 is the first release in which both work.
@@ -163,15 +235,9 @@ stubs that raised `NotImplementedError`; 0.1.1 is the first release in which bot
 - `fingerprint()` is memoized with a bounded LRU cache.
 - The unused `structlog` dependency is dropped.
 
-## [0.1.0] - 2026-04-11
+## 0.1.0 - 2026-04-11
 
 ### Added
 
 - First release: SQL fingerprinting, a sliding-window ring buffer, SQLAlchemy hooks, a background
   `EXPLAIN` worker, a six-rule engine, an OpenRouter fallback and `install()`.
-
-[Unreleased]: https://github.com/Abdul-Muizz1310/slowquery-detective/compare/v0.2.1...HEAD
-[0.2.1]: https://github.com/Abdul-Muizz1310/slowquery-detective/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/Abdul-Muizz1310/slowquery-detective/compare/v0.1.1...v0.2.0
-[0.1.1]: https://github.com/Abdul-Muizz1310/slowquery-detective/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/Abdul-Muizz1310/slowquery-detective/releases/tag/v0.1.0

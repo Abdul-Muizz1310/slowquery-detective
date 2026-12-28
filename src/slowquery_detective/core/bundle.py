@@ -4,6 +4,8 @@ The evidence bundle holds no JSON number with a point: a consumer in another
 language would round it. ``bundle_value`` turns each float into its decimal text,
 and ``canonical_json`` writes one text for one value, so a recorded result and a
 live one compare byte for byte (contract ``muizz.showcase/1``, sections 1 and 4.1).
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -15,6 +17,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from pydantic import BaseModel, JsonValue
+
+__all__: list[str] = []
 
 
 def _dec(value: float) -> str:

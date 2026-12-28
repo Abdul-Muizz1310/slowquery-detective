@@ -38,6 +38,8 @@ from slowquery_detective.core.verdict import (
 )
 from slowquery_detective.settings import SlowquerySettings, load_settings
 
+__all__ = ["verify_suggestions"]
+
 _LOG = logging.getLogger("slowquery_detective.verify")
 
 EXPLAIN_PREFIX: Final = "EXPLAIN (FORMAT JSON, VERBOSE) "

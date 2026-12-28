@@ -2,6 +2,8 @@
 
 Built once from the syntax tree the fingerprint parsed, so it holds names and
 shapes only: the text had no literal left when sqlglot read it.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict
 from sqlglot import exp
+
+__all__: list[str] = []
 
 PredicateOp = Literal["eq", "in", "is_null", "range"]
 

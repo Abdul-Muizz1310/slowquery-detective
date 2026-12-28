@@ -1,5 +1,7 @@
 # 04 — OpenRouter LLM fallback
 
+> 0.3 replaces this spec. Read [`08-v0.3.md`](08-v0.3.md); this file stays for its history.
+
 ## Goal
 
 When the rules engine returns an empty list, ask an LLM to explain the plan in plain English and suggest one concrete fix. The call must be cheap, infrequent, rate-limited per fingerprint, and must return structured JSON so the dashboard can render the suggestion the same way it renders rule-driven ones. Cascades through the muizz-lab OpenRouter model triple (PRIMARY → FAST → FALLBACK) on 429/5xx per `project_openrouter_models` memory.

@@ -13,6 +13,8 @@ The runtime's flush loop takes everything with :meth:`Recorder.take` and
 hands the resulting immutable :class:`Batch` to the store. Batches combine
 with the pure :func:`merge_batches`, which is how a failed flush is retried
 without losing or double-counting what it held.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ from dataclasses import dataclass, field, replace
 from typing import Final
 
 from slowquery_detective.core.sqltext import StatementKind
+
+__all__: list[str] = []
 
 MAX_FINGERPRINTS: Final = 10_000
 MAX_REQUESTS: Final = 10_000

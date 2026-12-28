@@ -9,6 +9,8 @@ recorded longest ago goes first.
 One lock guards the map and is held only to append a sample or to copy one key's
 samples, never while they are filtered or sorted. Times are monotonic seconds;
 tests inject ``now``.
+
+Internal: not part of the public API.
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ from array import array
 from collections import OrderedDict
 from collections.abc import Iterator
 from typing import Final, NamedTuple
+
+__all__: list[str] = []
 
 MAX_KEYS: Final = 1_024
 
