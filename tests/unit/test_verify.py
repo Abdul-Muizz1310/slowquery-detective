@@ -17,7 +17,7 @@ from slowquery_detective.core.fingerprint import fingerprint
 from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.core.verdict import Probe, VerifySettings
 from slowquery_detective.verify import Verifier, verify_suggestions
-from tests.rule_contexts import candidate, node
+from tests.rule_contexts import candidate, node, relation
 
 SQL = "SELECT x FROM s.t WHERE a = $1"
 
@@ -55,6 +55,7 @@ def index(table: str, confidence: float) -> Suggestion:
     )
 
 
+FACTS = CatalogFacts(relations=tuple(relation(table, a=-1) for table in "abcde"))
 FIVE = [index(table, 0.9 - k / 10) for k, table in enumerate("abcde")]
 
 
@@ -69,7 +70,7 @@ async def test_HY_10_the_cap_keeps_the_most_confident(monkeypatch: pytest.Monkey
     verifier, conn = Verifier(VerifySettings()), Connection()
     await verifier.prepare(as_connection(conn))
     findings = await verifier.verify(
-        as_connection(conn), SQL, (1,), node(), FIVE, fingerprint(SQL).query, CatalogFacts()
+        as_connection(conn), SQL, (1,), node(), FIVE, fingerprint(SQL).query, FACTS
     )
     assert probed == ["a", "b", "c"]
     assert [(f.verdict.status, f.verdict.reason) for f in findings] == [
@@ -92,7 +93,7 @@ async def test_HY_10_the_cap_follows_confidence_not_the_callers_order(
     await verifier.prepare(as_connection(conn))
     given = [index("a", 0.2), index("b", 0.9), index("c", 0.9)]
     findings = await verifier.verify(
-        as_connection(conn), SQL, (1,), node(), given, fingerprint(SQL).query, CatalogFacts()
+        as_connection(conn), SQL, (1,), node(), given, fingerprint(SQL).query, FACTS
     )
     assert [f.suggestion for f in findings] == given  # the order given stays
     assert [f.verdict.reason for f in findings] == ["verification_cap", None, "verification_cap"]
@@ -120,7 +121,7 @@ async def test_HY_15_switched_off_it_never_asks_for_hypopg() -> None:
     verifier, conn = Verifier(VerifySettings(enabled=False)), Connection()
     await verifier.prepare(as_connection(conn))
     findings = await verifier.verify(
-        as_connection(conn), SQL, (1,), node(), FIVE[:1], fingerprint(SQL).query, CatalogFacts()
+        as_connection(conn), SQL, (1,), node(), FIVE[:1], fingerprint(SQL).query, FACTS
     )
     assert [f.verdict.reason for f in findings] == ["verification_disabled"]
     assert conn.seen == []

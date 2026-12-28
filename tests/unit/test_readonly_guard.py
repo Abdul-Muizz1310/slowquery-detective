@@ -99,6 +99,9 @@ class _SpyEngine:
             async def rollback(self) -> None:
                 return None
 
+            async def execution_options(self, **_: Any) -> None:
+                return None
+
             async def exec_driver_sql(self, stmt: str, _params: Any = None) -> Any:
                 if stmt != "SET TRANSACTION READ ONLY":
                     seen.append(stmt)

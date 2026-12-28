@@ -80,6 +80,9 @@ async def read_only(
     conn: AsyncConnection, *, statement_timeout_ms: int, lock_timeout_ms: int
 ) -> AsyncIterator[None]:
     """One read-only, time-boxed transaction on ``conn`` that always rolls back (spec 11.2)."""
+    # An AUTOCOMMIT engine would run each statement alone, outside any envelope. The engine's own
+    # setting returns with the connection.
+    await conn.execution_options(isolation_level="READ COMMITTED")
     try:
         await conn.exec_driver_sql("SET TRANSACTION READ ONLY")
         await conn.execute(
@@ -162,7 +165,12 @@ class Verifier:
     ) -> tuple[Finding, ...]:
         """A verdict on each suggestion, in the order given, one index finding per table."""
         findings: list[Finding] = []
-        tried = 0
+        ranked = sorted(
+            (s for s in suggestions if s.index is not None),
+            key=lambda s: (-s.confidence, s.rule_name),
+        )
+        chosen = {id(s) for s in ranked[: self.settings.max_candidates]}
+        tried = False
         try:
             for suggestion in suggestions:
                 index = suggestion.index
@@ -170,10 +178,10 @@ class Verifier:
                     probe = Probe("disabled")
                 elif self._version is None:
                     probe = Probe("extension_missing")
-                elif index is not None and tried >= self.settings.max_candidates:
+                elif index is not None and id(suggestion) not in chosen:
                     probe = Probe("capped")
                 elif index is not None:
-                    tried += 1
+                    tried = True
                     probe = await self._probe(conn, index, statement, parameters, baseline)
                 else:
                     probe = Probe("disabled")  # decide() needs none for advice that is no index
@@ -191,7 +199,10 @@ class Verifier:
         parameters: Any,
         baseline: PlanNode,
     ) -> Probe:
-        """Plan the statement with one hypothetical index, inside a savepoint."""
+        """Plan the statement with one hypothetical index, inside a savepoint.
+
+        Raises when the connection is lost: that says nothing about the index.
+        """
         try:
             async with conn.begin_nested():
                 created = (
@@ -201,10 +212,15 @@ class Verifier:
                 plan = await asyncio.to_thread(read_plan, raw)
                 await conn.execute(_DROP, {"indexrelid": created.indexrelid})
         except Exception as exc:
+            if conn.invalidated:
+                raise
             # The class only: a driver message can quote a parameter.
             _LOG.debug(
                 "slowquery_detective.verify.candidate_failed", extra={"error": type(exc).__name__}
             )
+            # Rolling back the savepoint keeps the hypothetical index, and the next candidate
+            # would be costed with it in place.
+            await conn.execute(_RESET)
             return Probe("failed")
         return Probe(
             "planned",
@@ -288,10 +304,14 @@ async def verify_suggestions(
     """
     if isinstance(parameters, str | bytes) or not isinstance(parameters, Sequence):
         raise TypeError("parameters must be a sequence of positional values")
-    if not all(isinstance(s, Suggestion) for s in suggestions):
-        raise TypeError("suggestions must hold Suggestion objects")
+    if not isinstance(suggestions, Sequence) or not all(
+        isinstance(s, Suggestion) for s in suggestions
+    ):
+        raise TypeError("suggestions must be a sequence of Suggestion objects")
     if origin not in get_args(SuggestionOrigin):
         raise ValueError("origin must be 'plan' or 'traffic'")
+    if not isinstance(confirmed_at, datetime):
+        raise TypeError("confirmed_at must be a datetime")
     if confirmed_at.tzinfo is None:
         raise ValueError("confirmed_at must have a time zone")
     fp = fingerprint(sql)

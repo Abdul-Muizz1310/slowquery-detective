@@ -300,7 +300,7 @@ async def test_HY_11_one_failing_candidate_does_not_stop_the_next(engine: AsyncE
     found = {f.suggestion.rule_name: f.verdict for f in await bench.run(LAB_1_SQL, EMAIL)}
     # Per table one finding survives: the verified one on customers, and the one on orders.
     assert found["good"].status == "verified"
-    assert found["other"].reason == "planner_did_not_use_index"
+    assert found["other"].reason == "no_statistics"  # the statement never reads orders
     alone = Bench(engine, [broken])
     [failed] = await alone.run(LAB_1_SQL, EMAIL)
     assert (failed.verdict.reason, failed.verdict.est_cost_before) == ("verification_failed", None)

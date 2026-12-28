@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from slowquery_detective.core.catalog import CatalogFacts
 from slowquery_detective.core.ddl import IndexCandidate
-from slowquery_detective.core.query import ParsedQuery
+from slowquery_detective.core.query import ColumnRef, ParsedQuery
 from slowquery_detective.core.rules.base import Suggestion
 from slowquery_detective.core.rules.compose import distinct_count
 
@@ -122,18 +122,24 @@ def selectivity_guard(
     """Doubt an index whose keys are all plain equality columns and match many rows (spec 10.3).
 
     The planner's estimate can favor such an index and still leave tens of
-    thousands of rows to read.
+    thousands of rows to read. A key counts as an equality key unless the
+    statement ranges over it or sorts by it.
     """
-    equality = {
-        p.column.column
-        for p in (query.predicates if query is not None else ())
-        if p.op in ("eq", "in", "is_null")
-        and p.function is None
-        and p.column.table is not None
-        and p.column.table.name == index.table
-        and p.column.table.schema_name in (None, index.schema_name)
-    }
-    if any(k.function or k.descending or k.column not in equality for k in index.keys):
+
+    def may_be_ours(column: ColumnRef) -> bool:
+        table = column.table  # None: the statement alone does not say whose the column is
+        return table is None or (
+            table.name == index.table and table.schema_name in (None, index.schema_name)
+        )
+
+    equality: set[str] = set()
+    ordered: set[str] = set()
+    if query is not None:
+        for predicate in query.predicates:
+            if predicate.function is None and may_be_ours(predicate.column):
+                (ordered if predicate.op == "range" else equality).add(predicate.column.column)
+        ordered.update(k.column.column for k in query.order_by if may_be_ours(k.column))
+    if any(k.function or k.descending or k.column in ordered - equality for k in index.keys):
         return None
     relation = catalog.relation(index.schema_name, index.table)
     matching = 1.0

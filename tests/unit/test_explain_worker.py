@@ -113,6 +113,9 @@ class FakeEngine:
             self.engine.setup.append(str(statement))
             return EmptyResult()
 
+        async def execution_options(self, **_: Any) -> None:
+            return None
+
         async def rollback(self) -> None:
             self.engine.setup.append("ROLLBACK")
 
