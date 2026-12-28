@@ -14,6 +14,7 @@ import unicodedata
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime
 from decimal import Decimal
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Final, NoReturn, get_args
 from urllib.parse import unquote, urlsplit
@@ -989,8 +990,8 @@ def check_parity(envelope: Mapping[str, Any], pins: Mapping[str, Any]) -> None:
 
 CANARY_VARIABLE: Final = "SHOWCASE_CANARY"
 _PATTERNS: Final = {
-    "S-1": re.compile(r"[a-z][a-z0-9+.-]*://(?!user:pass(?:word)?@)[^\s/:@]+:[^\s/@]+@"),
-    "S-2": re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\."),
+    # The contract's scheme has no length. Without one, each letter of a long word is tried to its end.
+    "S-1": re.compile(r"[a-z][a-z0-9+.-]{0,63}://(?!user:pass(?:word)?@)[^\s/:@]+:[^\s/@]+@"),
     "S-3": re.compile(r"Bearer [A-Za-z0-9._~+/-]{20,}"),
     "S-4": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     "S-5": re.compile(r"/home/|/Users/|/runner/|C:\\"),
@@ -1001,10 +1002,28 @@ _SECRET_NAME_RE: Final = re.compile(
 )
 
 
-# A URL's credentials inside one string: no user name, or a password that is not encoded.
+# A URL's credentials inside one word: no user name, or a password that is not encoded.
 _CREDENTIALS_RE: Final = re.compile(
-    r"[a-z][a-z0-9+.-]*://(?!user:pass(?:word)?@)[^\s/:@]*:[^\s@]+@"
+    r"[a-z][a-z0-9+.-]{0,63}://(?!user:pass(?:word)?@)[^\s/:@]*:[^\s@]+@"
 )
+_DOTTED_RE: Final = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def _has_credentials(text: str) -> bool:
+    """S-1, wider than the contract. A word is read up to its last @, so no search runs past it."""
+    words = (word[: word.rfind("@") + 1] for word in text.split() if "@" in word)
+    return any(_CREDENTIALS_RE.search(word) for word in words)
+
+
+def _has_jwt(text: str) -> bool:
+    """S-2: ``eyJ`` and 10 more characters, a dot, 10 characters, a dot. One pass over the text."""
+    for word in _DOTTED_RE.findall(text):
+        parts = word.split(".")
+        for head, body in pairwise(parts[:-1]):
+            start = head.find("eyJ")
+            if start >= 0 and len(head) - start - 3 >= 10 and len(body) >= 10:
+                return True
+    return False
 
 
 def _strings_of(value: Any) -> Iterator[str]:
@@ -1048,8 +1067,10 @@ def scan(text: str, env: Mapping[str, str]) -> None:
     for name, pattern in _PATTERNS.items():
         if any(pattern.search(part) for part in parts):
             raise BundleError("P-14", name)
-    if any(_CREDENTIALS_RE.search(part) for part in strings):
+    if any(map(_has_credentials, strings)):
         raise BundleError("P-14", "S-1")
+    if any(map(_has_jwt, parts)):
+        raise BundleError("P-14", "S-2")
     places = [env.get(name, "").strip() for name in _PLACES] + [str(Path.cwd())]
     if any(len(place) > 1 and holds(place) for place in places):
         raise BundleError("P-14", "S-5")

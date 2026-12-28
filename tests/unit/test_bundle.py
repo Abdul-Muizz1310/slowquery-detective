@@ -383,6 +383,8 @@ def test_P_14_the_canary_in_a_plan() -> None:
         ("postgresql://app:hun@ter2@db.example.com/x", "S-1"),
         ("postgresql://user:pass@h,postgresql://app:hun/ter2@h", "S-1"),
         ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sig", "S-2"),
+        ("prefix-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.sig", "S-2"),
+        ("1.eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.", "S-2"),
         ("Authorization: Bearer abcdefghij0123456789", "S-3"),
         ("-----BEGIN RSA PRIVATE KEY-----", "S-4"),
         ("-----BEGIN PRIVATE KEY-----", "S-4"),
@@ -455,7 +457,7 @@ def test_P_14_the_space_around_a_secret_is_not_part_of_it() -> None:
         scan("a value-of-the-token here", ENV | {"MY_TOKEN": "value-of-the-token\n"})
 
 
-@pytest.mark.parametrize("run", ["x", "eyJ", "a.", "Bearer ", "http"])
+@pytest.mark.parametrize("run", ["x", "eyJ", "a.", "Bearer ", "a://b:", "a://b:@"])
 def test_P_14_the_time_of_a_scan_grows_with_the_text(run: str) -> None:
     """A megabyte of one word took minutes: each letter could start a scheme."""
     text = run * (1_000_000 // len(run))
