@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 import sqlglot
 from pydantic import ValidationError
+from sqlglot import exp
+
 from slowquery_detective.core.ddl import (
     DdlCheckError,
     IndexCandidate,
@@ -18,8 +20,6 @@ from slowquery_detective.core.ddl import (
     render_create_index,
     render_hypothetical_index,
 )
-from sqlglot import exp
-
 from tests.lab_candidates import LAB_1, LAB_2, LAB_5, RENDERED
 
 

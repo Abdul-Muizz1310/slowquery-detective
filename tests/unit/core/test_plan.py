@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+
 from slowquery_detective.core.plan import PlanNode, PlanParseError, parse_plan
 
 

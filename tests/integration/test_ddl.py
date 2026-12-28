@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncpg
 import pytest
+
 from slowquery_detective.core.ddl import (
     IndexCandidate,
     IndexKey,
@@ -12,7 +13,6 @@ from slowquery_detective.core.ddl import (
     render_create_index,
     render_hypothetical_index,
 )
-
 from tests.lab_candidates import RENDERED
 
 pytestmark = pytest.mark.integration

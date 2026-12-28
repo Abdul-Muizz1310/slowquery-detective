@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+
 from slowquery_detective.core.catalog import CatalogFacts, FunctionFacts, RelationFacts
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlglot
 from hypothesis import given, settings
 from hypothesis import strategies as st
+
 from slowquery_detective.core.ddl import (
     IndexCandidate,
     IndexKey,
