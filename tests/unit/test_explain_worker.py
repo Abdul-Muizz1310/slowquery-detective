@@ -650,19 +650,56 @@ def test_EX_16_no_source_file_asks_for_explain_analyze() -> None:
         assert not re.search(r"EXPLAIN\s*(\([^)]*)?\bANALY[SZ]E", source, re.IGNORECASE), path.name
 
 
-async def test_cooldown_map_is_pruned_of_expired_entries(monkeypatch: pytest.MonkeyPatch) -> None:
-    import slowquery_detective.explain as mod
+async def test_BD_07_the_cooldown_map_holds_10000_and_drops_the_soonest_to_expire() -> None:
+    clock = [0.0]
+    w = worker(now=lambda: clock[0], cooldown_s=60.0)
+    ids = [f"{i:016x}" for i in range(10_001)]
+    w._cool_down(ids[0])
+    clock[0] = 1.0
+    for fid in ids[1:10_000]:
+        w._cool_down(fid)
+    clock[0] = 2.0
+    w._cool_down(ids[0])  # cools down again, so ids[1] now expires first
+    w._cool_down(ids[10_000])
+    assert w.cooling_down == 10_000
+    assert w.accepts(ids[1])
+    assert not w.accepts(ids[0])
+    assert not w.accepts(ids[2])
+    assert not w.accepts(ids[10_000])
 
-    monkeypatch.setattr(mod, "COOLDOWN_PRUNE_AT", 3)
+
+async def test_BD_07_expired_entries_leave_the_map() -> None:
     clock = [0.0]
     w = worker(now=lambda: clock[0], cooldown_s=10.0)
     for i in range(3):
-        w.submit(job(fid=f"{i:016x}"))
-    await w.process_pending()
-    clock[0] = 100.0  # all three expired
-    w.submit(job(fid="f" * 16))
-    await w.process_pending()
+        w._cool_down(f"{i:016x}")
+    clock[0] = 100.0
+    w._cool_down("f" * 16)
     assert w.cooling_down == 1
+
+
+@pytest.mark.parametrize("from_a_thread", [False, True])
+async def test_BD_16_a_full_queue_drops_and_counts(
+    from_a_thread: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    w = worker(queue_size=256)
+    held = 0
+
+    def submit_300() -> None:
+        nonlocal held
+        for i in range(300):
+            w.submit(job(fid=f"{i:016x}"))
+            held = max(held, len(w._queued))
+
+    if from_a_thread:
+        w._loop = asyncio.get_running_loop()  # as after start(), without the task that drains
+        await asyncio.to_thread(submit_300)
+        await asyncio.sleep(0)
+    else:
+        submit_300()
+    assert (w.queued, w.dropped_jobs, held) == (256, 44, 256)
+    assert len(w._queued) == 256
+    assert [r.levelname for r in caplog.records if "queue_full" in r.getMessage()] == ["WARNING"]
 
 
 # ---------------------------------------------------------------------------

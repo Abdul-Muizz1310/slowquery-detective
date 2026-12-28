@@ -311,10 +311,29 @@ async def test_44_unreachable_store_serves_503_then_recovers(
         assert any(r.levelname == "ERROR" for r in caplog.records)
         assert (await c.get("/_slowquery/queries")).status_code == 503
         store.up = True
+        assert (await c.get("/_slowquery/queries")).status_code == 503
+        assert store.starts == 1  # neither read tried: the first retry waits a second
+        await asyncio.sleep(1.05)
         resp = await c.get("/_slowquery/queries", params={"request_id": "R1"})
         assert resp.status_code == 200
         # Data observed while the store was down was held and written once it came up.
         assert [r["call_count"] for r in resp.json()] == [1]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/_slowquery/queries", "/_slowquery/queries?request_id=R1", f"/_slowquery/queries/{FP}"],
+)
+async def test_44_a_store_that_fails_a_read_serves_503(engine: AsyncEngine, path: str) -> None:
+    class FailingReads(InMemoryStoreWriter):
+        async def list_queries(self, *_: Any, **__: Any) -> Any:
+            raise ConnectionResetError("dropped")
+
+        request_view = get_query = list_queries
+
+    async with _client(_app(engine, store=FailingReads())) as c:
+        resp = await c.get(path)
+    assert (resp.status_code, resp.json()) == (503, {"detail": "slowquery store unavailable"})
 
 
 class FailingWrites(InMemoryStoreWriter):

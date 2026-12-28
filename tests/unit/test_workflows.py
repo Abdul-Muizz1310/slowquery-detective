@@ -67,6 +67,16 @@ def test_PK_07_nightly_has_triggers_and_jobs() -> None:
     assert set(nightly["jobs"]) == {"slow", "highest", "postgres-versions", "py315"}
 
 
+def test_BD_14_the_nightly_slow_job_keeps_its_bounds_report() -> None:
+    slow = load("nightly.yml")["jobs"]["slow"]
+    assert slow["runs-on"] == "ubuntu-24.04"  # the image the published number names (13.2)
+    [run] = [s for s in slow["steps"] if "pytest -m slow" in str(s.get("run", ""))]
+    report = run["env"]["SLOWQUERY_BOUNDS_REPORT"]
+    [upload] = [s for s in slow["steps"] if "actions/upload-artifact@" in str(s.get("uses", ""))]
+    assert upload["with"]["path"] == report
+    assert upload["if"] == "always()"  # a breach fails the job and still leaves its numbers
+
+
 def test_RB_38_python_315_runs_only_in_the_nightly() -> None:
     steps = load("nightly.yml")["jobs"].get("py315", {}).get("steps", [])
     runs = [str(s["run"]).strip() for s in steps if "run" in s]

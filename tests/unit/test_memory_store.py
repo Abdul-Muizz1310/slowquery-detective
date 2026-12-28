@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -59,7 +60,7 @@ async def test_request_rows_are_bounded_oldest_first() -> None:
     assert len((await store.request_view("one", "R3", limit=9)).statements) == 1
 
 
-async def test_fingerprints_are_bounded_by_least_recently_seen() -> None:
+async def test_fingerprints_are_bounded_by_least_recently_written() -> None:
     store = InMemoryStoreWriter(max_fingerprints=2)
     for k, fingerprint_id in enumerate((A, B, C)):
         await store.write_batch(
@@ -78,6 +79,58 @@ async def test_fingerprints_are_bounded_by_least_recently_seen() -> None:
     assert not await store.has_suggestions("one", A)
     view = await store.request_view("one", "R", limit=9)
     assert {s.id for s in view.statements} == {B, C}
+
+
+async def test_BD_09_a_full_store_takes_500_new_fingerprints_in_250_ms() -> None:
+    store = InMemoryStoreWriter()
+    old = [f"{i:016x}" for i in range(10_000)]
+    for start in range(0, 50_000, 10_000):
+        requests = {(f"R{start + k}", fid): _request() for k, fid in enumerate(old)}
+        await store.write_batch(
+            "one", Batch(fingerprints=dict.fromkeys(old, _fingerprint()), requests=requests)
+        )
+    samples = tuple(SlowSample(fid, 1.0, None, T0.timestamp()) for fid in old[:1_000])
+    await store.write_batch("one", Batch(samples=samples))
+    for fid in old[:1_000]:
+        await store.upsert_plan("one", fid, {}, None, T0)
+        await store.replace_plan_suggestions("one", fid, [_finding("r")], T0)
+    assert len(store._reqs) == 50_000
+
+    new = [f"{i:016x}" for i in range(10_000, 10_500)]
+    batch = Batch(fingerprints=dict.fromkeys(new, _fingerprint()))
+    start_s = time.perf_counter()
+    await store.write_batch("one", batch)
+    assert time.perf_counter() - start_s < 0.250
+
+    # The 500 fingerprints written longest ago went, with everything that hung off them.
+    gone, kept = set(old[:500]), {*old[500:], *new}
+    assert {fid for _, fid in store._fps} == kept
+    assert not gone & {fid for _, _, fid in store._reqs}
+    assert not gone & {fid for _, fid in store._samples}
+    assert not gone & {fid for _, fid in store._advice}
+    assert len(store._reqs) == 50_000 - 5 * 500
+    assert await store.has_suggestions("one", old[500])
+
+
+async def test_BD_09_advice_without_a_fingerprint_is_bounded_too() -> None:
+    """A plan can arrive after its fingerprint was evicted; it must not stay for ever."""
+    store = InMemoryStoreWriter(max_fingerprints=3)
+    for k in range(10):
+        await store.upsert_plan("one", f"{k:016x}", {}, None, T0)
+        await store.replace_plan_suggestions("one", f"{k + 100:016x}", [_finding("r")], T0)
+        await store.upsert_traffic_suggestions("one", f"{k + 200:016x}", [_finding("r")], T0)
+    assert len(store._advice) == 3
+
+
+async def test_a_request_row_that_leaves_takes_its_index_entry_with_it() -> None:
+    store = InMemoryStoreWriter(max_request_rows=2)
+    for rid in ("R1", "R2", "R3"):
+        await store.write_batch(
+            "one", Batch(fingerprints={A: _fingerprint()}, requests={(rid, A): _request()})
+        )
+    assert sum(len(ids) for ids in store._requests_of.values()) == 2
+    await store.sweep("one", T0 + 1_000 * SECOND)
+    assert not store._requests_of and not store._samples and not store._fps
 
 
 @pytest.mark.parametrize(
