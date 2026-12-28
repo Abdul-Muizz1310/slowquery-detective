@@ -22,7 +22,7 @@ __all__ = ["check_store_contract"]
 
 StoreFactory = Callable[[], Awaitable[StoreWriter]]
 
-_A, _B, _C, _D = (letter * 16 for letter in "abcd")
+_A, _B, _C, _D, _E = (letter * 16 for letter in "abcde")
 _ONE, _TWO = "contract-one", "contract-two"
 _T0: Final = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 _SECOND: Final = timedelta(seconds=1)
@@ -150,6 +150,22 @@ async def _st_09(store: StoreWriter) -> None:
         "ST-09",
         "a plan, a sample and a suggestion at the cutoff stay",
     )
+    # A fingerprint can be older than its advice: a slow EXPLAIN ends after the last call.
+    await store.write_batch(_ONE, Batch(fingerprints={_E: _fingerprint(last=times[_A])}))
+    await store.upsert_plan(_ONE, _E, {"Plan": {}}, 1.0, cutoff)
+    await store.replace_plan_suggestions(_ONE, _E, [_finding("r")], cutoff)
+    await store.sweep(_ONE, cutoff)
+    gone = await store.get_query(_ONE, _E)
+    await store.write_batch(_ONE, Batch(fingerprints={_E: _fingerprint(last=cutoff)}))
+    back = await store.get_query(_ONE, _E)
+    _require(
+        gone is None
+        and back is not None
+        and back.plan is not None
+        and len(back.query.suggestions) == 1,
+        "ST-09",
+        "a swept fingerprint leaves newer advice in place",
+    )
 
 
 async def _st_10(store: StoreWriter) -> None:
@@ -217,6 +233,31 @@ async def _st_12(store: StoreWriter) -> None:
         "ST-12",
         "a repeat moves last_confirmed_at and keeps first_seen",
     )
+    await store.upsert_traffic_suggestions(_ONE, _A, [_finding("n", confidence=0.6)], _T0)
+    detail = await store.get_query(_ONE, _A)
+    rows = () if detail is None else detail.query.suggestions
+    _require(
+        [(s.last_confirmed_at, s.confidence) for s in rows] == [(later, 0.6)],
+        "ST-12",
+        "last_confirmed_at never moves back",
+    )
+    # The same rule and SQL from a plan: the row stays the plan's.
+    await store.replace_plan_suggestions(_ONE, _A, [_finding("p", "a")], _T0)
+    unproven = Finding(
+        _finding("p", "a", confidence=0.5).suggestion,
+        Verdict(status="unverified", reason="extension_missing"),
+    )
+    await store.upsert_traffic_suggestions(_ONE, _A, [unproven], later)
+    detail = await store.get_query(_ONE, _A)
+    row = {} if detail is None else {s.rule_name: s for s in detail.query.suggestions}
+    _require(
+        (row["p"].origin, row["p"].verification.status) == ("plan", "verified")
+        and (row["p"].last_confirmed_at, row["p"].confidence) == (later, 0.5),
+        "ST-12",
+        "a traffic finding updates a row's time, confidence and rationale only",
+    )
+    await store.replace_plan_suggestions(_ONE, _A, [], later)
+    _require(await _names(store, _ONE, _A) == ["n"], "ST-12", "and a plan can still clear it")
 
 
 async def _st_13(store: StoreWriter) -> None:
@@ -290,6 +331,11 @@ async def _st_17(store: StoreWriter) -> None:
         await store.upsert_plan(_ONE, i, {"Plan": {}}, None, _T0)
     for i in ids[3:8]:
         await store.replace_plan_suggestions(_ONE, i, [_finding("r")], _T0)
+    # Another service has all of it for every id: no filter may count that.
+    await store.write_batch(_TWO, Batch(fingerprints=rows))
+    for i in ids:
+        await store.upsert_plan(_TWO, i, {"Plan": {}}, None, _T0)
+        await store.replace_plan_suggestions(_TWO, i, [_finding("r")], _T0)
     keys: dict[ListOrder, Callable[[FingerprintDelta], float]] = {
         "total_ms": lambda d: d.total_ms,
         "calls": lambda d: d.calls,

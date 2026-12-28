@@ -235,6 +235,36 @@ async def test_ST_04_a_store_that_waited_sees_what_the_other_one_built(
         await store.close()
 
 
+async def test_ST_04_the_database_default_isolation_does_not_matter(database: NewDatabase) -> None:
+    """A transaction that keeps its first snapshot would miss what the other store built."""
+    url = await database()
+    await version_1(url)
+    name = url.rsplit("/", 1)[1]
+    await run(url, f"ALTER DATABASE {name} SET default_transaction_isolation = 'repeatable read'")
+    stores = [PostgresStoreWriter(url) for _ in range(4)]
+    await asyncio.gather(*(s.start() for s in stores))
+    assert await versions(url) == [1, 2]
+    await asyncio.gather(*(s.close() for s in stores))
+
+
+async def test_a_version_2_store_that_lost_its_version_table_starts_again(
+    database: NewDatabase,
+) -> None:
+    url = await database()
+    store = await migrated(url)
+    await store.write_batch("one", one_batch())
+    await run(url, "DROP TABLE slowquery.schema_version")
+    built = await shape(url)
+    again = PostgresStoreWriter(url)
+    await again.start()
+    assert await versions(url) == [1, 2]
+    after = await shape(url)
+    assert {k: [r for r in v if "schema_version" not in str(r)] for k, v in after.items()} == built
+    assert [row.id for row in (await again.list_queries("one", ListQuery())).items] == [B]
+    await store.close()
+    await again.close()
+
+
 def runtime_of(store: PostgresStoreWriter) -> Runtime:
     host = create_async_engine(store.url)
     return Runtime(

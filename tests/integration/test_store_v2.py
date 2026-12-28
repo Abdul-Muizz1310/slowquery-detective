@@ -90,6 +90,43 @@ async def test_ST_11_two_workers_can_replace_at_once(url: str) -> None:
     await store.close()
 
 
+async def test_ST_11_two_workers_with_different_sets_leave_one_of_them(url: str) -> None:
+    store, other = PostgresStoreWriter(url), PostgresStoreWriter(url)
+    await store.start()
+    await store.write_batch("one", Batch(fingerprints={A: _fingerprint()}))
+    sets = (["a", "b", "c"], ["c", "b", "d"])  # shared rows in opposite order, too
+    for k in range(25):
+        at = NOW + timedelta(seconds=k)
+        await asyncio.gather(
+            *(
+                writer.replace_plan_suggestions("one", A, [_finding(r) for r in rules], at)
+                for writer, rules in zip((store, other), sets, strict=True)
+            )
+        )
+        detail = await store.get_query("one", A)
+        assert detail is not None
+        assert [s.rule_name for s in detail.query.suggestions] in sets
+    # A rule both sets hold was there all along.
+    first_seen = {s.rule_name: s.first_seen for s in detail.query.suggestions}
+    assert first_seen["b"] == first_seen["c"] == NOW
+    await store.close()
+    await other.close()
+
+
+async def test_ST_12_traffic_and_plan_writers_do_not_deadlock(url: str) -> None:
+    store = PostgresStoreWriter(url)
+    await store.start()
+    await store.write_batch("one", Batch(fingerprints={A: _fingerprint()}))
+    rules = ["a", "b", "c", "d"]
+    for _ in range(15):
+        await asyncio.gather(
+            store.upsert_traffic_suggestions("one", A, [_finding(r) for r in rules], NOW),
+            store.upsert_traffic_suggestions("one", A, [_finding(r) for r in rules[::-1]], NOW),
+            store.replace_plan_suggestions("one", A, [_finding(r) for r in rules[::-1]], NOW),
+        )
+    await store.close()
+
+
 async def test_the_store_says_what_it_is(url: str) -> None:
     store = PostgresStoreWriter(url)
     assert (store.store_kind, store.state) == ("postgres", "starting")
