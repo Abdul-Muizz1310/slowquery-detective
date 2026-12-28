@@ -23,7 +23,7 @@ SELECT g,
 FROM generate_series(1, 50000) AS g;
 INSERT INTO lab.orders
 SELECT g,
-       1 + (g * 7919) % 50000,
+       1 + (g::bigint * 7919) % 50000,
        CASE WHEN g % 100 < 4 THEN 'cancelled' WHEN g % 100 < 14 THEN 'pending'
             WHEN g % 100 < 40 THEN 'shipped' ELSE 'paid' END,
        100 + (g * 37) % 50000,
