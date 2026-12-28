@@ -46,10 +46,15 @@ class PlanStore(InMemoryStoreWriter):
         self.plans: dict[str, Any] = {}
 
     async def upsert_plan(
-        self, fingerprint_id: str, plan_json: Any, cost: float | None, captured_at: Any
+        self,
+        service: str,
+        fingerprint_id: str,
+        plan_json: Any,
+        est_total_cost: float | None,
+        captured_at: Any,
     ) -> None:
         self.plans[fingerprint_id] = plan_json
-        await super().upsert_plan(fingerprint_id, plan_json, cost, captured_at)
+        await super().upsert_plan(service, fingerprint_id, plan_json, est_total_cost, captured_at)
 
 
 @pytest.fixture()
@@ -64,7 +69,9 @@ class Harness:
 
     def __init__(self, host: AsyncEngine, **options: Any) -> None:
         self.store = PlanStore()
-        self.worker = ExplainWorker(host, self.store, [], None, options=ExplainOptions(**options))
+        self.worker = ExplainWorker(
+            host, self.store, [], None, service="svc", options=ExplainOptions(**options)
+        )
 
     async def explain(self, sql: str, *parameters: object) -> Any:
         """Run one job; return its stored plan, or ``None``."""
@@ -326,7 +333,7 @@ async def test_PV_12_a_secret_parameter_reaches_no_store_log_or_model(
     async def explainer(canonical: str, plan: Any, *, fingerprint_id: str) -> Any:
         return await llm_explain(canonical, plan, config=config, fingerprint_id=fingerprint_id)
 
-    worker = ExplainWorker(host, store, [], explainer)
+    worker = ExplainWorker(host, store, [], explainer, service="svc")
     sql = "SELECT id, email || $2::text FROM lab.customers WHERE email = $1 AND country <> $3"
     with respx.mock(assert_all_called=False) as mocked:
         route = mocked.route(host="openrouter.ai").respond(500)

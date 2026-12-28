@@ -13,6 +13,7 @@ from slowquery_detective.tagging import (
     RequestIdMiddleware,
     current_request_id,
     parse_request_id,
+    request_scope,
 )
 
 UUID = "3f2b8c1e-9a4d-4e7f-8c21-5b6a7d8e9f01"
@@ -166,10 +167,8 @@ async def test_10_fresh_context_task_does_not_inherit_request_id() -> None:
         task = spawn_untagged(_work(), name="t")
         await task
 
-    from slowquery_detective.tagging import _REQUEST_ID
-
-    ctx = contextvars.copy_context()
-    ctx.run(_REQUEST_ID.set, UUID)
+    with request_scope(UUID):
+        ctx = contextvars.copy_context()
     await asyncio.get_running_loop().create_task(_inside_request(), context=ctx)
     assert seen == [None]
 

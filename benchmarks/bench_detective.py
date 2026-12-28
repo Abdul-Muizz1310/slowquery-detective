@@ -40,11 +40,14 @@ recorded result (see ``benchmarks/report.md``).
 
 from __future__ import annotations
 
+import asyncio
+import os
 import platform
 import statistics
-import sys
 import time
 from collections.abc import Callable
+from dataclasses import replace
+from importlib.metadata import version
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -52,16 +55,37 @@ from sqlalchemy import create_engine
 
 from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.core.catalog import CatalogFacts, ColumnFacts, RelationFacts
-from slowquery_detective.core.fingerprint import fingerprint, fingerprint_uncached
+from slowquery_detective.core.fingerprint import clear_caches, fingerprint, fingerprint_uncached
 from slowquery_detective.core.plan import parse_plan
 from slowquery_detective.core.rules import default_rules, run_rules
 from slowquery_detective.core.rules.base import RuleContext, RuleSettings
 from slowquery_detective.explain import ExplainWorker
 from slowquery_detective.hooks import attach
-from slowquery_detective.recorder import Recorder
+from slowquery_detective.recorder import Batch, FingerprintDelta, Recorder, RequestDelta
 from slowquery_detective.runtime import Runtime
 from slowquery_detective.store import InMemoryStoreWriter
-from slowquery_detective.tagging import _REQUEST_ID
+from slowquery_detective.tagging import request_scope
+
+# What SQLAlchemy's asyncpg dialect sends for ``select(Order).where(...)``: 620 characters.
+_ORM_COLUMNS = [
+    "id",
+    "tenant_id",
+    "customer_id",
+    "placed_at",
+    "shipped_at",
+    "status",
+    "currency",
+    "total_cents",
+    "note",
+    "channel",
+]
+ORM_SELECT = (
+    "SELECT "
+    + ", ".join(f"orders_1.{c} AS orders_1_{c}" for c in _ORM_COLUMNS)
+    + " \nFROM shop.orders AS orders_1 \nWHERE orders_1.tenant_id = $1::INTEGER"
+    " AND orders_1.status = $2::VARCHAR AND orders_1.total_cents > $3::INTEGER"
+    " AND orders_1.channel = $4::VARCHAR ORDER BY orders_1.placed_at DESC \n LIMIT $5::INTEGER"
+)
 
 QUERIES = {
     "simple_select": "SELECT * FROM orders WHERE user_id = 42 LIMIT 20",
@@ -183,7 +207,7 @@ def _listener_runtime() -> tuple[Runtime, Callable[[], None]]:
         store=store,
         recorder=Recorder(threshold_ms=1e9),
         buffer=buffer,
-        worker=ExplainWorker(engine, store, default_rules(), None),
+        worker=ExplainWorker(engine, store, default_rules(), None, service="bench"),
         retention_s=3_600,
     )
     attach(engine, buffer, on_record=runtime.observe)
@@ -202,11 +226,8 @@ LISTENER_RUNTIME, _LISTENER_PAIR = _listener_runtime()
 
 
 def _tagged_pair() -> None:
-    token = _REQUEST_ID.set("req-1")  # set/reset included: an upper bound
-    try:
+    with request_scope("req-1"):  # entering and leaving it included: an upper bound
         _LISTENER_PAIR()
-    finally:
-        _REQUEST_ID.reset(token)
 
 
 def build_cases() -> list[BenchCase]:
@@ -256,14 +277,14 @@ def build_cases() -> list[BenchCase]:
     cases.append(
         BenchCase(
             name="recorder:observe (untagged)",
-            fn=lambda: HOT_RECORDER.observe(_HOT_FP, _HOT_SQL, 12.5, None),
+            fn=lambda: HOT_RECORDER.observe(_HOT_FP, _HOT_SQL, 12.5, None, "select"),
             iterations=200_000,
         )
     )
     cases.append(
         BenchCase(
             name="recorder:observe (tagged)",
-            fn=lambda: HOT_RECORDER.observe(_HOT_FP, _HOT_SQL, 12.5, "req-1"),
+            fn=lambda: HOT_RECORDER.observe(_HOT_FP, _HOT_SQL, 12.5, "req-1", "select"),
             iterations=200_000,
         )
     )
@@ -346,7 +367,6 @@ def format_table(results: list[BenchResult]) -> str:
     width = max(len(r.operation) for r in results)
     lines = [
         "# slowquery-detective hot-path microbenchmark",
-        f"# {platform.platform()} | Python {sys.version.split()[0]}",
         f"{'operation':<{width}}  {'iters':>8}  {'us/op min':>11}  "
         f"{'us/op p50':>11}  {'ops/sec':>12}",
     ]
@@ -359,8 +379,171 @@ def format_table(results: list[BenchResult]) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# The event-loop bounds B1, B2, B4 and B5 (spec 08, section 13.2). B3 is timed by
+# tests/slow/test_bounds.py, which writes all of them to the nightly report.
+# ---------------------------------------------------------------------------
+
+
+class Bound(NamedTuple):
+    """The median and p95 of one bounded step, against its limit."""
+
+    bound: str
+    step: str
+    limit_ms: float
+    median_ms: float
+    p95_ms: float
+    runs: int
+
+
+def _bound(name: str, step: str, limit_ms: float, seconds: list[float]) -> Bound:
+    return Bound(
+        bound=name,
+        step=step,
+        limit_ms=limit_ms,
+        median_ms=statistics.median(seconds) * 1e3,
+        p95_ms=statistics.quantiles(seconds, n=20, method="inclusive")[-1] * 1e3,
+        runs=len(seconds),
+    )
+
+
+def _time_listener_pair() -> list[float]:
+    """B1: each statement on its own, with a warm front cache."""
+    _, pair = _listener_runtime()
+    seconds = []
+    for _ in range(11_000):
+        start = time.perf_counter()
+        pair()
+        seconds.append(time.perf_counter() - start)
+    return seconds[1_000:]
+
+
+def _time_cold_fingerprint() -> list[float]:
+    """B2: an asyncpg ORM select, with the caches cleared before every call."""
+    seconds = []
+    for _ in range(50):
+        clear_caches()
+        start = time.perf_counter()
+        fingerprint(ORM_SELECT)
+        seconds.append(time.perf_counter() - start)
+    return seconds
+
+
+def _batch(first: int, count: int) -> Batch:
+    now = time.time()
+    ids = [f"{i:016x}" for i in range(first, first + count)]
+    delta = FingerprintDelta(ORM_SELECT, "select", 1, 5.0, 5.0, now, now)
+    request = RequestDelta(1, 5.0, 5.0, now, now)
+    return Batch(
+        fingerprints=dict.fromkeys(ids, delta),
+        requests={(f"R{i}", fid): request for i, fid in enumerate(ids)},
+    )
+
+
+async def _time_full_store() -> list[float]:
+    """B4: 500 new fingerprints written to an in-memory store that is full."""
+    store = InMemoryStoreWriter()
+    for k in range(5):  # 10,000 fingerprints and 50,000 request rows
+        old = _batch(0, 10_000)
+        await store.write_batch(
+            "bench",
+            replace(old, requests={(f"{k}-{r}", f): d for (r, f), d in old.requests.items()}),
+        )
+    seconds = []
+    for k in range(5):
+        new = _batch(10_000 + 500 * k, 500)
+        start = time.perf_counter()
+        await store.write_batch("bench", new)
+        seconds.append(time.perf_counter() - start)
+    return seconds
+
+
+class _NoStore(InMemoryStoreWriter):
+    """Takes a batch and does nothing, so a flush costs only its own CPU."""
+
+    async def write_batch(self, service: str, batch: Batch) -> None:
+        return None
+
+
+async def _time_flush() -> list[float]:
+    """B5: the loop thread's CPU time for a flush at the recorder's bounds."""
+    engine = create_engine("sqlite://")
+    store = _NoStore()
+    buffer = RingBuffer()
+    runtime = Runtime(
+        service="bench",
+        store=store,
+        recorder=Recorder(threshold_ms=1.0),
+        buffer=buffer,
+        worker=ExplainWorker(engine, store, default_rules(), None, service="bench"),
+        retention_s=3_600,
+    )
+    ids = [f"{i:016x}" for i in range(10_000)]
+    seconds = []
+    for _ in range(5):
+        for i, fid in enumerate(ids):
+            buffer.record(fid, 5.0)
+            runtime.recorder.observe(fid, ORM_SELECT, 5.0, f"R{i}", "select")
+        start = time.thread_time()
+        await runtime.flush()
+        seconds.append(time.thread_time() - start)
+    return seconds
+
+
+def measure_bounds() -> list[Bound]:
+    return [
+        _bound("B1", "listener pair, warm cache, untagged", 0.010, _time_listener_pair()),
+        _bound("B2", "cold fingerprint, asyncpg ORM select", 10.0, _time_cold_fingerprint()),
+        _bound(
+            "B4", "500 new fingerprints, full memory store", 250.0, asyncio.run(_time_full_store())
+        ),
+        _bound("B5", "flush CPU at the recorder bounds", 50.0, asyncio.run(_time_flush())),
+    ]
+
+
+def _cpu_model() -> str:
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as info:
+            for line in info:
+                if line.startswith("model name"):
+                    return line.partition(":")[2].strip()
+    except OSError:
+        pass
+    return platform.processor() or platform.machine()
+
+
+def environment() -> dict[str, str | int]:
+    """What a published number must be read with."""
+    return {
+        "python": platform.python_version(),
+        "slowquery-detective": version("slowquery-detective"),
+        "sqlglot": version("sqlglot"),
+        "sqlalchemy": version("sqlalchemy"),
+        "cpu_model": _cpu_model(),
+        "logical_cpus": os.cpu_count() or 1,
+        "platform": platform.platform(),
+    }
+
+
+def format_environment(values: dict[str, str | int]) -> str:
+    return "\n".join(f"# {name}: {value}" for name, value in values.items())
+
+
+def format_bounds(bounds: list[Bound]) -> str:
+    lines = [f"{'bound':<44}  {'limit ms':>9}  {'median ms':>10}  {'p95 ms':>9}  {'runs':>6}"]
+    for b in bounds:
+        lines.append(
+            f"{b.bound + ' ' + b.step:<44}  {b.limit_ms:>9g}  {b.median_ms:>10.4f}  "
+            f"{b.p95_ms:>9.4f}  {b.runs:>6}"
+        )
+    return "\n".join(lines)
+
+
 def main() -> None:
+    print(format_environment(environment()))
     print(format_table([run_case(case) for case in build_cases()]))
+    print()
+    print(format_bounds(measure_bounds()))
 
 
 if __name__ == "__main__":

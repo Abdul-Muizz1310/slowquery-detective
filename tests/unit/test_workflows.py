@@ -7,10 +7,13 @@ import re
 import subprocess
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
+
+from tests.integration import conftest as integration_conftest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -65,6 +68,32 @@ def test_PK_07_nightly_has_triggers_and_jobs() -> None:
     assert set(nightly["on"]) == {"schedule", "workflow_dispatch"}
     assert nightly["on"]["schedule"] == [{"cron": "17 3 * * *"}]
     assert set(nightly["jobs"]) == {"slow", "highest", "postgres-versions", "py315"}
+
+
+def test_BD_14_the_nightly_slow_job_keeps_its_bounds_report() -> None:
+    slow = load("nightly.yml")["jobs"]["slow"]
+    assert slow["runs-on"] == "ubuntu-24.04"  # the image the published number names (13.2)
+    [run] = [s for s in slow["steps"] if "pytest -m slow" in str(s.get("run", ""))]
+    report = run["env"]["SLOWQUERY_BOUNDS_REPORT"]
+    [upload] = [s for s in slow["steps"] if "actions/upload-artifact@" in str(s.get("uses", ""))]
+    assert upload["with"]["path"] == report
+    assert upload["if"] == "always()"  # a breach fails the job and still leaves its numbers
+
+
+@pytest.mark.parametrize(
+    ("markers", "runs"),
+    [("", False), ("not slow", False), ("slow", True), ("integration and not slow", True)],
+)
+def test_the_slow_job_runs_the_slow_integration_tests(
+    monkeypatch: pytest.MonkeyPatch, markers: str, runs: bool
+) -> None:
+    """``-m slow`` skipped them for a while, and one broke without a red run."""
+    monkeypatch.setattr(integration_conftest, "_docker_is_available", lambda: True)
+    marked: list[object] = []
+    item = SimpleNamespace(fspath="tests/integration/test_x.py", add_marker=marked.append)
+    config = SimpleNamespace(getoption=lambda *_, **__: markers)
+    integration_conftest.pytest_collection_modifyitems(config, [item])  # type: ignore[arg-type,list-item]
+    assert bool(marked) is not runs
 
 
 def test_RB_38_python_315_runs_only_in_the_nightly() -> None:

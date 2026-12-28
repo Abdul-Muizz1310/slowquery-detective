@@ -1,16 +1,14 @@
-"""Ring buffer + percentile computation — see ``docs/specs/01-buffer.md``.
+"""Ring buffer and percentiles (``docs/specs/01-buffer.md``; bounds: spec 08, section 13.1).
 
-Sliding 60s window per fingerprint. Memory stays bounded by a fixed-size
-``deque(maxlen=max_samples_per_key)`` that drops the *oldest* sample when
-full — a recency-biased cap that is the correct shape for a sliding window
-(the newest observations are exactly the ones a p95 spike lives in). We
-deliberately do **not** use Algorithm-R reservoir sampling: a uniform
-sample over all history keeps ancient timestamps alive and is fundamentally
-incompatible with time-window eviction (see COR-1 in the audit).
+A sliding 60-second window per fingerprint, for at most 1,024 fingerprints with
+1,024 samples each. A full ring drops its *oldest* sample, because the newest
+ones are where a p95 spike lives; a uniform sample over all history would keep
+old times alive and cannot expire by time (COR-1 in the audit). The key that was
+recorded longest ago goes first.
 
-Thread-safe via a single lock guarding per-key deques. All timing uses an
-injected ``now`` for determinism in tests; production callers leave
-``now=None`` and ``time.monotonic()`` is used.
+One lock guards the map and is held only to append a sample or to copy one key's
+samples, never while they are filtered or sorted. Times are monotonic seconds;
+tests inject ``now``.
 """
 
 from __future__ import annotations
@@ -18,9 +16,12 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections import deque
+from array import array
+from collections import OrderedDict
 from collections.abc import Iterator
-from typing import NamedTuple
+from typing import Final, NamedTuple
+
+MAX_KEYS: Final = 1_024
 
 
 class Percentiles(NamedTuple):
@@ -31,6 +32,19 @@ class Percentiles(NamedTuple):
     max_ms: float
 
 
+class _Ring:
+    """One key's samples: two arrays of doubles, 16 bytes a sample."""
+
+    __slots__ = ("floor", "newest", "next", "times", "values")
+
+    def __init__(self) -> None:
+        self.times = array("d")
+        self.values = array("d")
+        self.next = 0  # the oldest sample, once the ring is full
+        self.newest = -math.inf
+        self.floor = -math.inf  # samples before it expired, and never come back
+
+
 class RingBuffer:
     """Sliding-window sample buffer keyed by fingerprint id."""
 
@@ -38,16 +52,20 @@ class RingBuffer:
         self,
         window_seconds: float = 60.0,
         max_samples_per_key: int = 1024,
+        max_keys: int = MAX_KEYS,
     ) -> None:
         if window_seconds <= 0:
             raise ValueError("window_seconds must be > 0")
         if max_samples_per_key <= 0:
             raise ValueError("max_samples_per_key must be > 0")
+        if max_keys <= 0:
+            raise ValueError("max_keys must be > 0")
 
         self._window_seconds = float(window_seconds)
         self._max_samples_per_key = int(max_samples_per_key)
+        self._max_keys = int(max_keys)
         self._lock = threading.Lock()
-        self._samples: dict[str, deque[tuple[float, float]]] = {}
+        self._rings: OrderedDict[str, _Ring] = OrderedDict()  # by last record, oldest first
 
     # ------------------------------------------------------------------
     # Public API
@@ -67,69 +85,71 @@ class RingBuffer:
         timestamp = self._clock(now)
 
         with self._lock:
-            samples = self._samples.get(fingerprint_id)
-            if samples is None:
-                # ``maxlen`` gives us a fixed memory ceiling that drops the
-                # oldest sample on overflow — the right eviction order for a
-                # sliding window.
-                samples = deque(maxlen=self._max_samples_per_key)
-                self._samples[fingerprint_id] = samples
+            ring = self._rings.get(fingerprint_id)
+            if ring is None:
+                ring = self._rings[fingerprint_id] = _Ring()
+                if len(self._rings) > self._max_keys:
+                    self._rings.popitem(last=False)
+            else:
+                self._rings.move_to_end(fingerprint_id)
+            ring.newest = timestamp
+            if len(ring.times) < self._max_samples_per_key:
+                ring.times.append(timestamp)
+                ring.values.append(duration_ms)
+            else:
+                ring.times[ring.next] = timestamp
+                ring.values[ring.next] = duration_ms
+                ring.next = (ring.next + 1) % self._max_samples_per_key
 
-            samples.append((timestamp, float(duration_ms)))
+    def _live(self, fingerprint_id: str, now: float | None) -> list[float]:
+        """The durations inside the window. Only the copy holds the lock."""
+        cutoff = self._clock(now) - self._window_seconds
+        with self._lock:
+            ring = self._rings.get(fingerprint_id)
+            if ring is None:
+                return []
+            # A later call with a backwards clock must not bring a sample back.
+            floor = ring.floor = max(ring.floor, cutoff)
+            times, values = ring.times[:], ring.values[:]
+        return [d for t, d in zip(times, values, strict=True) if t >= floor]
 
     def percentiles(
         self,
         fingerprint_id: str,
         now: float | None = None,
     ) -> Percentiles | None:
-        cutoff = self._clock(now) - self._window_seconds
-
-        with self._lock:
-            samples = self._samples.get(fingerprint_id)
-            if samples is None:
-                return None
-
-            # Evict expired samples, preserving each survivor's *real*
-            # arrival timestamp. Overwriting timestamps here (as an earlier
-            # version did with a shared ``cutoff + 1e-9`` sentinel) collapses
-            # the sliding window to "since the last read" — a sample recorded
-            # at t=0 would vanish on the very next percentiles() call.
-            live = [(t, d) for t, d in samples if t >= cutoff]
-            if len(live) != len(samples):
-                # Compact the deque so expired entries can't resurrect on a
-                # later call with a backwards clock. ``clear`` keeps maxlen.
-                samples.clear()
-                samples.extend(live)
-
-            if not live:
-                return None
-
-            return _compute_percentiles([d for _t, d in live])
+        live = self._live(fingerprint_id, now)
+        return _compute_percentiles(live) if live else None
 
     def count(self, fingerprint_id: str, now: float | None = None) -> int:
         """Samples recorded for ``fingerprint_id`` inside the window (no sort)."""
+        return len(self._live(fingerprint_id, now))
+
+    def expire(self, now: float | None = None) -> None:
+        """Remove each key whose newest sample is older than the window."""
         cutoff = self._clock(now) - self._window_seconds
         with self._lock:
-            samples = self._samples.get(fingerprint_id)
-            if samples is None:
-                return 0
-            return sum(1 for t, _d in samples if t >= cutoff)
+            while self._rings:
+                key = next(iter(self._rings))
+                if self._rings[key].newest >= cutoff:
+                    return
+                del self._rings[key]
 
     def keys(self) -> frozenset[str]:
         with self._lock:
-            return frozenset(self._samples.keys())
+            return frozenset(self._rings)
 
     def clear(self, fingerprint_id: str | None = None) -> None:
         with self._lock:
             if fingerprint_id is None:
-                self._samples.clear()
+                self._rings.clear()
             else:
-                self._samples.pop(fingerprint_id, None)
+                self._rings.pop(fingerprint_id, None)
 
     def __contains__(self, fingerprint_id: object) -> bool:
         """Membership test used by the dashboard (``fid in buffer``)."""
         with self._lock:
-            return fingerprint_id in self._samples
+            return fingerprint_id in self._rings
 
     def __iter__(self) -> Iterator[str]:
         """Iterate a *snapshot* of fingerprint ids (safe against mutation)."""
@@ -147,7 +167,7 @@ class RingBuffer:
         # Deliberately terse: never include per-sample contents or keys so
         # sensitive fingerprint ids don't land in log output.
         with self._lock:
-            n_keys = len(self._samples)
+            n_keys = len(self._rings)
         return f"RingBuffer(keys={n_keys}, window_seconds={self._window_seconds})"
 
 

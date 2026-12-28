@@ -1,10 +1,14 @@
 """Request tagging — see ``docs/specs/07-fleet-observability.md`` §Request tagging.
 
-An ASGI middleware copies a valid ``X-Request-Id`` header into a context
-variable for the duration of the request. The SQLAlchemy hooks read it, so
-every statement a request causes — in the endpoint, in a dependency, in a
+An ASGI middleware puts a :class:`RequestTag` with a valid ``X-Request-Id`` into
+a context variable for the duration of the request. The SQLAlchemy hooks read it
+for every statement a request causes: in the endpoint, in a dependency, in a
 Starlette ``BackgroundTasks`` function or in an ``asyncio`` task the request
-spawned — is attributed to that request id.
+spawned.
+
+Anyone can send the header, so a tag counts only once it is trusted (spec 08,
+section 14). All tasks of a request share its one tag object, so trust set in
+one place holds in every other.
 
 The library's own background tasks are started with :func:`spawn_untagged`,
 in an empty context, so nothing they execute is ever attributed to a request.
@@ -14,19 +18,49 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import logging
 import re
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final
+
+from slowquery_detective.logs import RateLimitedLog
 
 if TYPE_CHECKING:  # starlette ships with the [fastapi] extra; the hooks need only the var
     from starlette.types import ASGIApp, Receive, Scope, Send
+
+_LOG = logging.getLogger("slowquery_detective.tagging")
 
 REQUEST_ID_PATTERN: Final = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 _REQUEST_ID_RE: Final = re.compile(REQUEST_ID_PATTERN)
 _HEADER: Final = b"x-request-id"
 
-_REQUEST_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "slowquery_request_id", default=None
+
+class RequestTag:
+    """The request a statement runs for, and whether its id may be recorded."""
+
+    __slots__ = ("_predicate", "id", "trusted")
+
+    def __init__(
+        self,
+        request_id: str,
+        *,
+        trusted: bool = False,
+        predicate: Callable[[], bool] | None = None,
+    ) -> None:
+        self.id = request_id
+        self.trusted = trusted
+        self._predicate = predicate
+
+    def is_trusted(self) -> bool:
+        """Ask the predicate until it says yes. Called once per recorded statement."""
+        if not self.trusted and self._predicate is not None:
+            self.trusted = self._predicate()
+        return self.trusted
+
+
+_TAG: contextvars.ContextVar[RequestTag | None] = contextvars.ContextVar(
+    "slowquery_request_tag", default=None
 )
 
 
@@ -45,9 +79,28 @@ def parse_request_id(value: str | None) -> str | None:
     return value
 
 
+def current_tag() -> RequestTag | None:
+    return _TAG.get()
+
+
 def current_request_id() -> str | None:
-    """The request id of the request this code runs on behalf of, if any."""
-    return _REQUEST_ID.get()
+    """The request id of the request this code runs on behalf of, if any, trusted or not."""
+    tag = _TAG.get()
+    return None if tag is None else tag.id
+
+
+def trust_current_request() -> bool:
+    """Let the current request's id be recorded, from here on.
+
+    Call it where the host has verified who is asking: a dependency, a
+    middleware or a handler. Returns ``False``, without effect, when no request
+    with a valid ``X-Request-Id`` is running. Never raises.
+    """
+    tag = _TAG.get()
+    if tag is None:
+        return False
+    tag.trusted = True
+    return True
 
 
 class request_scope:  # noqa: N801 - used like contextlib's lower-case managers
@@ -65,7 +118,7 @@ class request_scope:  # noqa: N801 - used like contextlib's lower-case managers
     tagged request, the request's id). Tasks created inside the scope keep the
     id. ``request_id`` must pass the same rule as the ``X-Request-Id`` header:
     an id the middleware would ignore raises ``ValueError``, a non-``str``
-    raises ``TypeError``.
+    raises ``TypeError``. The host chose the id, so it is trusted.
     """
 
     __slots__ = ("_request_id", "_token")
@@ -79,18 +132,18 @@ class request_scope:  # noqa: N801 - used like contextlib's lower-case managers
                 "starting with a letter or digit"
             )
         self._request_id = request_id
-        self._token: contextvars.Token[str | None] | None = None
+        self._token: contextvars.Token[RequestTag | None] | None = None
 
     def __enter__(self) -> request_scope:
         if self._token is not None:
             raise RuntimeError("this request_scope is already entered")
-        self._token = _REQUEST_ID.set(self._request_id)
+        self._token = _TAG.set(RequestTag(self._request_id, trusted=True))
         return self
 
     def __exit__(self, *_exc: object) -> None:
         token, self._token = self._token, None
         if token is not None:
-            _REQUEST_ID.reset(token)
+            _TAG.reset(token)
 
     async def __aenter__(self) -> request_scope:
         return self.__enter__()
@@ -128,11 +181,25 @@ class RequestIdMiddleware:
     tagged: a caller measuring request R sends ``X-Request-Id: R`` on the
     measure call too, and whatever runs during that call must not be charged
     to R.
+
+    ``trust`` decides from the ASGI scope whether a request's id counts;
+    ``trust_all`` lets every valid id count. With neither, the host trusts a
+    request with :func:`trust_current_request`.
     """
 
-    def __init__(self, app: ASGIApp, exclude_prefix: str | None = None) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        exclude_prefix: str | None = None,
+        *,
+        trust: Callable[[Scope], bool] | None = None,
+        trust_all: bool = False,
+    ) -> None:
         self.app = app
         self._exclude = exclude_prefix
+        self._trust = trust
+        self._trust_all = trust_all
+        self._log = RateLimitedLog(_LOG)
 
     def _excluded(self, scope: Scope) -> bool:
         if self._exclude is None:
@@ -144,9 +211,19 @@ class RequestIdMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        rid = None if self._excluded(scope) else _header_request_id(scope)
-        token = _REQUEST_ID.set(rid)
+        token = _TAG.set(self._tag(scope))
         try:
             await self.app(scope, receive, send)
         finally:
-            _REQUEST_ID.reset(token)
+            _TAG.reset(token)
+
+    def _tag(self, scope: Scope) -> RequestTag | None:
+        try:
+            request_id = None if self._excluded(scope) else _header_request_id(scope)
+        except Exception as exc:  # the request goes on, untagged; the header is not logged
+            self._log.error("slowquery.tagging.failed", extra={"error": type(exc).__name__})
+            return None
+        if request_id is None:
+            return None
+        predicate = None if self._trust is None else partial(self._trust, scope)
+        return RequestTag(request_id, trusted=self._trust_all, predicate=predicate)

@@ -12,6 +12,7 @@ import threading
 
 import pytest
 
+import slowquery_detective.buffer as buffer_module
 from slowquery_detective.buffer import Percentiles, RingBuffer
 
 # ---------------------------------------------------------------------------
@@ -266,13 +267,70 @@ def test_24_repr_contains_no_sql_or_params() -> None:
     assert "fp_abc" not in text or "sample" not in text  # Not load-bearing
 
 
-@pytest.mark.slow
-def test_25_memory_sanity_10k_fingerprints() -> None:
-    buf = RingBuffer(max_samples_per_key=1024)
-    for i in range(10_000):
-        for j in range(100):
-            buf.record(f"fp_{i}", float(j), now=0.0)
-    assert len(buf.keys()) == 10_000
+def test_BD_03_the_least_recently_recorded_key_is_evicted() -> None:
+    buf = RingBuffer()
+    for i in range(1_024):
+        buf.record(f"fp_{i}", 1.0, now=0.0)
+    buf.record("fp_0", 1.0, now=0.0)  # now the most recently recorded
+    buf.record("fp_1024", 1.0, now=0.0)
+    assert len(buf.keys()) == 1_024
+    assert "fp_1" not in buf
+    assert {"fp_0", "fp_2", "fp_1024"} <= buf.keys()
+
+
+def test_BD_03_a_key_idle_past_the_window_is_removed() -> None:
+    buf = RingBuffer(window_seconds=60.0)
+    buf.record("idle", 1.0, now=0.0)
+    buf.record("edge", 1.0, now=40.0)
+    buf.record("live", 1.0, now=10.0)
+    buf.record("live", 1.0, now=99.0)
+    buf.expire(now=100.0)
+    assert buf.keys() == {"edge", "live"}  # the edge sample is exactly 60 seconds old
+    buf.expire(now=100.1)
+    assert buf.keys() == {"live"}
+    buf.expire(now=1_000.0)
+    assert buf.keys() == frozenset()
+
+
+def test_a_sample_takes_16_bytes() -> None:
+    """Two arrays of doubles, so a full buffer holds at most 16 MiB of samples (13.1)."""
+    buf = RingBuffer()
+    for i in range(3_000):
+        buf.record("fp", float(i), now=float(i))
+    (ring,) = buf._rings.values()
+    assert [(a.typecode, a.itemsize, len(a)) for a in (ring.times, ring.values)] == [
+        ("d", 8, 1_024),
+        ("d", 8, 1_024),
+    ]
+
+
+def test_BD_04_recording_does_not_wait_for_a_sort(monkeypatch: pytest.MonkeyPatch) -> None:
+    buf = RingBuffer()
+    buf.record("fp", 1.0, now=0.0)
+    sorting, finish = threading.Event(), threading.Event()
+    real = buffer_module._compute_percentiles
+
+    def blocked(samples: list[float]) -> Percentiles:
+        sorting.set()
+        assert finish.wait(10)
+        return real(samples)
+
+    monkeypatch.setattr(buffer_module, "_compute_percentiles", blocked)
+    results: list[Percentiles | None] = []
+    reader = threading.Thread(target=lambda: results.append(buf.percentiles("fp", now=0.0)))
+    reader.start()
+    try:
+        assert sorting.wait(10)
+        writer = threading.Thread(target=lambda: buf.record("fp", 9.0, now=0.0))
+        writer.start()
+        writer.join(5)
+        assert not writer.is_alive(), "record() waited for the sort"
+    finally:
+        finish.set()
+        reader.join(10)
+    assert results[0] is not None and results[0].sample_count == 1  # as it was when read
+    after = buf.percentiles("fp", now=0.0)
+    assert after is not None and after.max_ms == 9.0
 
 
 # ---------------------------------------------------------------------------

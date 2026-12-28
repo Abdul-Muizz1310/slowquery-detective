@@ -6,10 +6,12 @@ the store every two seconds; the read routes flush before they read. The
 retention sweep runs at startup and then at most hourly, and only after a
 flush that wrote something, so an idle service never wakes its database.
 
-If the store cannot start (database asleep or unreachable), the runtime logs
-at ERROR, keeps serving the host, holds pending data (bounded by
-:func:`merge_batches`) and retries on the next flush that has data or the next
-read.
+If the store cannot start or write (database asleep or unreachable), the runtime
+keeps serving the host and holds pending data, bounded by :func:`merge_batches`.
+A start is tried again on a flush that has data or on a read, at most once per
+step of the back-off, and once more at shutdown. A write is tried again by the
+next flush. The outage is logged as :class:`~slowquery_detective.logs.OutageLog`
+says (spec 08, section 13.3).
 """
 
 from __future__ import annotations
@@ -18,22 +20,29 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
-from typing import Final
+from typing import Final, TypeVar
 
 from slowquery_detective.buffer import RingBuffer
+from slowquery_detective.core.catalog import CatalogFacts
 from slowquery_detective.core.fingerprint import is_explainable
-from slowquery_detective.explain import ExplainJob, ExplainWorker
+from slowquery_detective.core.rules import run_rules
+from slowquery_detective.core.rules.base import Rule, RuleContext, RuleSettings
+from slowquery_detective.core.rules.n_plus_one import is_n_plus_one
+from slowquery_detective.core.verdict import Finding, Verdict
+from slowquery_detective.explain import ExplainJob, ExplainWorker, log_rule_failures
 from slowquery_detective.hooks import Observation
+from slowquery_detective.logs import Backoff, OutageLog, RateLimitedLog
 from slowquery_detective.recorder import (
     EMPTY_BATCH,
     Batch,
     Recorder,
+    Taken,
     merge_batches,
     with_percentiles,
 )
-from slowquery_detective.store import StoreWriter, to_datetime
+from slowquery_detective.store import RequestViewData, StoreWriter, to_datetime
 from slowquery_detective.tagging import spawn_untagged
 
 _LOG = logging.getLogger("slowquery_detective.runtime")
@@ -41,6 +50,13 @@ _LOG = logging.getLogger("slowquery_detective.runtime")
 FLUSH_INTERVAL_S: Final = 2.0
 SWEEP_INTERVAL_S: Final = 3_600.0
 FINAL_FLUSH_TIMEOUT_S: Final = 5.0
+
+
+_T = TypeVar("_T")
+
+
+class StoreUnavailableError(Exception):
+    """The store cannot answer now. The routes answer 503."""
 
 
 class Runtime:
@@ -55,7 +71,10 @@ class Runtime:
         buffer: RingBuffer,
         worker: ExplainWorker,
         retention_s: int,
+        rules: Sequence[Rule] = (),
+        rule_settings: RuleSettings | None = None,
         clock: Callable[[], float] = time.time,
+        now: Callable[[], float] = time.monotonic,
         flush_interval_s: float = FLUSH_INTERVAL_S,
         sweep_interval_s: float = SWEEP_INTERVAL_S,
         on_start: Callable[[], None] | None = None,
@@ -67,13 +86,22 @@ class Runtime:
         self.buffer = buffer
         self.worker = worker
         self._retention_s = retention_s
+        self._rules = tuple(rules)
+        self._rule_settings = rule_settings or RuleSettings()
         self._clock = clock
+        self._now = now
+        self._log = RateLimitedLog(_LOG, now=now)
+        self._outage = OutageLog(_LOG, now=now)
+        self._backoff = Backoff(now=now)
         self._flush_interval_s = flush_interval_s
         self._sweep_interval_s = sweep_interval_s
         self._on_start = on_start
         self._on_stop = on_stop
+        self._taken: list[Taken] = []  # not in _pending yet
         self._pending: Batch = EMPTY_BATCH
+        self._findings: dict[str, tuple[Finding, ...]] = {}  # traffic advice not in the store yet
         self._flush_lock = asyncio.Lock()
+        self._start_lock = asyncio.Lock()
         self._ready = False
         self._last_sweep: float | None = None
         self._task: asyncio.Task[None] | None = None
@@ -88,7 +116,14 @@ class Runtime:
     def observe(self, obs: Observation) -> None:
         try:
             fp = obs.fingerprint
-            self.recorder.observe(fp.id, fp.canonical_sql, obs.duration_ms, obs.request_id)
+            self.recorder.observe(
+                fp.id,
+                fp.canonical_sql,
+                obs.duration_ms,
+                obs.request_id,
+                fp.kind,
+                untrusted=obs.untrusted,
+            )
             if obs.duration_ms < self.recorder.threshold_ms or not self.worker.enabled:
                 return
             if not is_explainable(fp):
@@ -106,20 +141,22 @@ class Runtime:
                 )
             )
         except Exception:
-            _LOG.error("slowquery.runtime.observe_failed", exc_info=True)
+            self._log.error("slowquery.runtime.observe_failed", exc_info=True)
 
     # -- lifecycle ------------------------------------------------------------
 
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
         if self._loop is not None and self._loop is not loop:
-            self._flush_lock = asyncio.Lock()  # a lock stays bound to its first loop
+            # A lock stays bound to its first loop.
+            self._flush_lock, self._start_lock = asyncio.Lock(), asyncio.Lock()
         self._loop = loop
+        self._backoff.reset()
         if self._on_start is not None:
-            self._on_start()
+            await self._step("slowquery.runtime.on_start_failed", self._on_start)
         if await self.ensure_ready():
             await self._sweep()
-        await self.worker.start()
+        await self._step("slowquery.runtime.worker_start_failed", self.worker.start)
         if self._task is None or self._task.done():
             self._task = spawn_untagged(self._flush_loop(), name="slowquery-flush")
 
@@ -129,86 +166,194 @@ class Runtime:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-        try:
-            await asyncio.wait_for(self.flush(), timeout=FINAL_FLUSH_TIMEOUT_S)
-        except Exception:
-            _LOG.error("slowquery.runtime.final_flush_failed", exc_info=True)
-        await self.worker.stop()
+        self._backoff.reset()  # the last chance to write what is pending
+        await self._step(
+            "slowquery.runtime.final_flush_failed",
+            lambda: asyncio.wait_for(self.flush(), timeout=FINAL_FLUSH_TIMEOUT_S),
+        )
+        await self._step("slowquery.runtime.worker_stop_failed", self.worker.stop)
         if self._on_stop is not None:
-            try:
-                await self._on_stop()
-            except Exception:
-                _LOG.error("slowquery.runtime.on_stop_failed", exc_info=True)
-        try:
-            await self.store.close()
-        except Exception:
-            _LOG.error("slowquery.runtime.store_close_failed", exc_info=True)
+            await self._step("slowquery.runtime.on_stop_failed", self._on_stop)
+        await self._step("slowquery.runtime.store_close_failed", self.store.close)
         self._ready = False
 
+    async def _step(self, event: str, step: Callable[[], Awaitable[None] | None]) -> None:
+        """One step of the host's lifespan. Its failure is ours alone (H2)."""
+        try:
+            running = step()
+            if running is not None:
+                await running
+        except Exception:
+            self._log.error(event, exc_info=True)
+
     async def ensure_ready(self) -> bool:
-        """Start the store if it has not started yet; ``False`` if it cannot."""
+        """Start the store if it has not started yet; ``False`` if it cannot, or must wait."""
         if self._ready:
             return True
+        async with self._start_lock:
+            if not self._ready and self._backoff.ready():
+                try:
+                    await self.store.start()
+                except Exception as exc:
+                    self._backoff.failed()
+                    self._outage.failed(exc)
+                else:
+                    self._ready = True
+                    self._backoff.reset()
+                    self._outage.recovered()
+            return self._ready
+
+    async def read(self, call: Callable[[StoreWriter], Awaitable[_T]]) -> _T:
+        """Flush, then read, so a caller sees what this process recorded.
+
+        Raises:
+            StoreUnavailableError: the store is down, waits for its next start attempt,
+                or failed the call.
+        """
         try:
-            await self.store.start()
+            await self.flush()
         except Exception:
-            _LOG.error(
-                "slowquery.runtime.store_unavailable",
-                extra={"service": self.service},
-                exc_info=True,
-            )
-            return False
-        self._ready = True
-        return True
+            self._log.error("slowquery.runtime.flush_failed", exc_info=True)
+        if not await self.ensure_ready():
+            raise StoreUnavailableError
+        try:
+            return await call(self.store)
+        except Exception as exc:
+            self._log.error("slowquery.runtime.read_failed", exc_info=True)
+            raise StoreUnavailableError from exc
+
+    async def request_view(self, request_id: str, *, limit: int) -> RequestViewData:
+        """What one request ran. The marks count the whole request, not one flush of it.
+
+        Raises:
+            StoreUnavailableError: as :meth:`read`.
+        """
+        view = await self.read(
+            lambda store: store.request_view(self.service, request_id, limit=limit)
+        )
+        least = self._rule_settings.n_plus_one_min_calls
+        return replace(
+            view,
+            statements=tuple(
+                s.model_copy(update={"n_plus_one": is_n_plus_one(s.kind, s.calls, least)})
+                for s in view.statements
+            ),
+        )
 
     # -- flushing -------------------------------------------------------------
 
-    def _percentiles(self, fingerprint_id: str) -> tuple[float, float, float] | None:
-        p = self.buffer.percentiles(fingerprint_id)
-        return None if p is None else (p.p50_ms, p.p95_ms, p.p99_ms)
+    def _advise(self, batch: Batch) -> dict[str, tuple[Finding, ...]]:
+        """Run the rules on each statement that one request repeated in this batch."""
+        most: dict[str, int] = {}
+        for (_, fingerprint_id), row in batch.requests.items():
+            most[fingerprint_id] = max(row.calls, most.get(fingerprint_id, 0))
+        found = {}
+        for fingerprint_id, calls in most.items():
+            delta = batch.fingerprints.get(fingerprint_id)
+            if delta is None or calls < self._rule_settings.n_plus_one_min_calls:
+                continue
+            result = run_rules(
+                RuleContext(
+                    fingerprint_id=fingerprint_id,
+                    canonical_sql=delta.canonical_sql,
+                    kind=delta.kind,
+                    query=None,
+                    plan=None,
+                    catalog=CatalogFacts(),
+                    request_calls=calls,
+                    settings=self._rule_settings,
+                ),
+                self._rules,
+            )
+            log_rule_failures(self._log, result)
+            # No plan, so nothing to verify an index against: only other advice stays.
+            findings = tuple(
+                Finding(suggestion, Verdict(status="not_applicable"))
+                for suggestion in result.suggestions
+                if suggestion.index is None
+            )
+            if findings:
+                found[fingerprint_id] = findings
+        return found
+
+    def _prepare(
+        self, pending: Batch, taken: Sequence[Taken], now: float
+    ) -> tuple[Batch, dict[str, tuple[Finding, ...]]]:
+        """Build, rank and merge what was recorded. CPU work, called in a thread (H3)."""
+
+        def lookup(fingerprint_id: str) -> tuple[float, float, float] | None:
+            p = self.buffer.percentiles(fingerprint_id, now)
+            return None if p is None else (p.p50_ms, p.p95_ms, p.p99_ms)
+
+        findings: dict[str, tuple[Finding, ...]] = {}
+        for part in taken:
+            batch = part.batch()
+            findings |= self._advise(batch)
+            pending = merge_batches(pending, with_percentiles(batch, lookup))
+        return pending, findings
 
     async def flush(self) -> None:
         """Write what the recorder holds. Touches the store only if there is data."""
         async with self._flush_lock:
-            drained = with_percentiles(self.recorder.drain(), self._percentiles)
-            batch = merge_batches(self._pending, drained)
-            self._pending = EMPTY_BATCH
-            if batch.dropped:
-                _LOG.warning(
+            now = self._now()
+            taken = self.recorder.take()
+            # Kept until written: a failure or a cancellation below loses nothing. A write that
+            # committed just before its cancellation is counted twice, the safer side.
+            if not taken.is_empty():
+                self._taken.append(taken)
+            if self._taken:
+                findings: dict[str, tuple[Finding, ...]] = {}
+                try:
+                    self._pending, findings = await asyncio.to_thread(
+                        self._prepare, self._pending, tuple(self._taken), now
+                    )
+                except Exception:
+                    # A fault of our own. Kept, this data would fail and grow with every flush.
+                    self._log.error("slowquery.runtime.prepare_failed", exc_info=True)
+                self._taken.clear()
+                for fingerprint_id, found in findings.items():
+                    if fingerprint_id in self._pending.fingerprints:  # so it has the same bound
+                        self._findings[fingerprint_id] = found
+            if self._pending.dropped:
+                self._log.warning(
                     "slowquery.runtime.dropped",
-                    extra={"service": self.service, "dropped": batch.dropped},
+                    extra={"service": self.service, "dropped": self._pending.dropped},
                 )
-                batch = replace(batch, dropped=0)
-            if batch.is_empty():
+                self._pending = replace(self._pending, dropped=0)
+            self.buffer.expire(now)
+            if self._pending.is_empty() or not await self.ensure_ready():
                 return
             try:
-                if not await self.ensure_ready():
-                    self._pending = batch
-                    return
-                await self.store.write_batch(self.service, batch)
-            except Exception:
-                _LOG.error("slowquery.runtime.flush_failed", exc_info=True)
-                self._pending = batch
+                await self.store.write_batch(self.service, self._pending)
+            except Exception as exc:
+                self._outage.failed(exc)
                 return
-            except BaseException:
-                # Cancelled mid-write (shutdown, a cancelled read, the final
-                # flush's timeout): keep the batch for the next flush. A write
-                # that committed just before the cancellation is counted twice,
-                # which is the safer side of the trade.
-                self._pending = batch
-                raise
+            self._pending = EMPTY_BATCH
+            self._outage.recovered()
+            await self._write_findings()
             if (
                 self._last_sweep is None
                 or self._clock() - self._last_sweep >= self._sweep_interval_s
             ):
                 await self._sweep()
 
+    async def _write_findings(self) -> None:
+        findings, self._findings = self._findings, {}
+        confirmed_at = to_datetime(self._clock())
+        try:
+            for fingerprint_id, found in findings.items():
+                await self.store.upsert_traffic_suggestions(
+                    self.service, fingerprint_id, found, confirmed_at
+                )
+        except Exception:  # not kept: the next request that repeats the statement finds it again
+            self._log.error("slowquery.runtime.store_traffic_suggestions_failed", exc_info=True)
+
     async def _sweep(self) -> None:
         now = self._clock()
         try:
             await self.store.sweep(self.service, to_datetime(now - self._retention_s))
         except Exception:
-            _LOG.error("slowquery.runtime.sweep_failed", exc_info=True)
+            self._log.error("slowquery.runtime.sweep_failed", exc_info=True)
             return
         self._last_sweep = now
 
@@ -218,4 +363,4 @@ class Runtime:
             try:
                 await self.flush()
             except Exception:
-                _LOG.error("slowquery.runtime.flush_loop_error", exc_info=True)
+                self._log.error("slowquery.runtime.flush_loop_error", exc_info=True)

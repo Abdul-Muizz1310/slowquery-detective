@@ -41,7 +41,7 @@ def _recorder(threshold_ms: float = 100.0, **kw: int) -> tuple[Recorder, _Clock]
 
 def test_11_one_observation_one_fingerprint_delta() -> None:
     rec, clock = _recorder()
-    rec.observe(FP_A, SQL_A, 12.5, None)
+    rec.observe(FP_A, SQL_A, 12.5, None, "select")
     batch = rec.drain()
     delta = batch.fingerprints[FP_A]
     assert delta.canonical_sql == SQL_A
@@ -53,9 +53,9 @@ def test_11_one_observation_one_fingerprint_delta() -> None:
 
 def test_11_repeated_observations_accumulate() -> None:
     rec, clock = _recorder()
-    rec.observe(FP_A, SQL_A, 10.0, None)
+    rec.observe(FP_A, SQL_A, 10.0, None, "select")
     clock.t += 5
-    rec.observe(FP_A, SQL_A, 30.0, None)
+    rec.observe(FP_A, SQL_A, 30.0, None, "select")
     delta = rec.drain().fingerprints[FP_A]
     assert (delta.calls, delta.total_ms, delta.max_ms) == (2, 40.0, 30.0)
     assert delta.last_seen - delta.first_seen == 5
@@ -63,11 +63,11 @@ def test_11_repeated_observations_accumulate() -> None:
 
 def test_12_tagged_observation_adds_request_delta() -> None:
     rec, _ = _recorder()
-    rec.observe(FP_A, SQL_A, 2.0, "R1")
-    rec.observe(FP_A, SQL_A, 4.0, "R1")
-    rec.observe(FP_B, SQL_B, 1.0, "R1")
-    rec.observe(FP_A, SQL_A, 8.0, "R2")
-    rec.observe(FP_A, SQL_A, 16.0, None)
+    rec.observe(FP_A, SQL_A, 2.0, "R1", "select")
+    rec.observe(FP_A, SQL_A, 4.0, "R1", "select")
+    rec.observe(FP_B, SQL_B, 1.0, "R1", "select")
+    rec.observe(FP_A, SQL_A, 8.0, "R2", "select")
+    rec.observe(FP_A, SQL_A, 16.0, None, "select")
     batch = rec.drain()
     assert set(batch.requests) == {("R1", FP_A), ("R1", FP_B), ("R2", FP_A)}
     r1a = batch.requests[("R1", FP_A)]
@@ -77,15 +77,15 @@ def test_12_tagged_observation_adds_request_delta() -> None:
 
 def test_12_untagged_observation_adds_no_request_delta() -> None:
     rec, _ = _recorder()
-    rec.observe(FP_A, SQL_A, 2.0, None)
+    rec.observe(FP_A, SQL_A, 2.0, None, "select")
     assert rec.drain().requests == {}
 
 
 def test_13_threshold_boundary_for_samples() -> None:
     rec, clock = _recorder(threshold_ms=100.0)
-    rec.observe(FP_A, SQL_A, 99.999, "R1")
-    rec.observe(FP_A, SQL_A, 100.0, "R1")
-    rec.observe(FP_B, SQL_B, 250.0, None)
+    rec.observe(FP_A, SQL_A, 99.999, "R1", "select")
+    rec.observe(FP_A, SQL_A, 100.0, "R1", "select")
+    rec.observe(FP_B, SQL_B, 250.0, None, "select")
     samples = rec.drain().samples
     assert [(s.fingerprint_id, s.duration_ms, s.request_id) for s in samples] == [
         (FP_A, 100.0, "R1"),
@@ -96,7 +96,7 @@ def test_13_threshold_boundary_for_samples() -> None:
 
 def test_14_drain_empties_the_recorder() -> None:
     rec, _ = _recorder()
-    rec.observe(FP_A, SQL_A, 500.0, "R1")
+    rec.observe(FP_A, SQL_A, 500.0, "R1", "select")
     first = rec.drain()
     assert not first.is_empty()
     second = rec.drain()
@@ -112,8 +112,8 @@ def test_14_drain_empties_the_recorder() -> None:
 def test_15_fingerprint_bound_drops_and_counts() -> None:
     rec, _ = _recorder(max_fingerprints=3)
     for i in range(4):
-        rec.observe(f"{i:016x}", SQL_A, 1.0, None)
-    rec.observe(f"{0:016x}", SQL_A, 1.0, None)  # existing key still accepted
+        rec.observe(f"{i:016x}", SQL_A, 1.0, None, "select")
+    rec.observe(f"{0:016x}", SQL_A, 1.0, None, "select")  # existing key still accepted
     batch = rec.drain()
     assert len(batch.fingerprints) == 3
     assert batch.fingerprints[f"{0:016x}"].calls == 2
@@ -122,9 +122,9 @@ def test_15_fingerprint_bound_drops_and_counts() -> None:
 
 def test_15_request_bound_drops_and_counts() -> None:
     rec, _ = _recorder(max_requests=2)
-    rec.observe(FP_A, SQL_A, 1.0, "R1")
-    rec.observe(FP_A, SQL_A, 1.0, "R2")
-    rec.observe(FP_A, SQL_A, 1.0, "R3")
+    rec.observe(FP_A, SQL_A, 1.0, "R1", "select")
+    rec.observe(FP_A, SQL_A, 1.0, "R2", "select")
+    rec.observe(FP_A, SQL_A, 1.0, "R3", "select")
     batch = rec.drain()
     assert set(batch.requests) == {("R1", FP_A), ("R2", FP_A)}
     assert batch.dropped == 1
@@ -135,7 +135,7 @@ def test_15_request_bound_drops_and_counts() -> None:
 def test_15_sample_bound_drops_and_counts() -> None:
     rec, _ = _recorder(threshold_ms=1.0, max_samples=2)
     for _ in range(3):
-        rec.observe(FP_A, SQL_A, 5.0, None)
+        rec.observe(FP_A, SQL_A, 5.0, None, "select")
     batch = rec.drain()
     assert len(batch.samples) == 2
     assert batch.dropped == 1
@@ -144,7 +144,7 @@ def test_15_sample_bound_drops_and_counts() -> None:
 def test_recorder_rejects_invalid_observations() -> None:
     rec, _ = _recorder()
     for bad in (-1.0, float("nan"), float("inf")):
-        rec.observe(FP_A, SQL_A, bad, None)
+        rec.observe(FP_A, SQL_A, bad, None, "select")
     batch = rec.drain()
     assert batch.fingerprints == {}
     assert batch.dropped == 3
@@ -186,7 +186,7 @@ def _batch_of(observations: list[_Obs], start: float = 0.0) -> Batch:
     rec = Recorder(threshold_ms=500.0, clock=clock)
     for o in observations:
         clock.t += o.dt
-        rec.observe(o.fp, f"sql {o.fp}", o.duration, o.request)
+        rec.observe(o.fp, f"sql {o.fp}", o.duration, o.request, "select")
     return rec.drain()
 
 
@@ -229,7 +229,7 @@ def test_17_split_drains_merge_to_one_drain(observations: list[_Obs], cut: int) 
         if i == cut:
             halves.append(rec.drain())
         clock.t += o.dt
-        rec.observe(o.fp, f"sql {o.fp}", o.duration, o.request)
+        rec.observe(o.fp, f"sql {o.fp}", o.duration, o.request, "select")
     halves.append(rec.drain())
     merged = EMPTY_BATCH
     for h in halves:
@@ -280,7 +280,7 @@ def test_18_concurrent_observations_are_all_counted() -> None:
 
     def _hammer() -> None:
         for _ in range(1_000):
-            rec.observe(FP_A, SQL_A, 1.0, "R1")
+            rec.observe(FP_A, SQL_A, 1.0, "R1", "select")
 
     threads = [threading.Thread(target=_hammer) for _ in range(8)]
     for t in threads:
@@ -290,3 +290,15 @@ def test_18_concurrent_observations_are_all_counted() -> None:
     batch = rec.drain()
     assert batch.fingerprints[FP_A].calls == 8_000
     assert batch.requests[("R1", FP_A)].calls == 8_000
+
+
+def test_the_statement_kind_travels_to_the_batch_and_survives_a_merge() -> None:
+    rec = Recorder(threshold_ms=100)
+    rec.observe(FP_A, SQL_A, 1.0, None, "insert")
+    rec.observe(FP_A, SQL_A, 1.0, None, "insert")
+    first = rec.drain()
+    assert first.fingerprints[FP_A].kind == "insert"
+    rec.observe(FP_A, SQL_A, 1.0, None, "insert")
+    rec.observe(FP_B, SQL_B, 1.0, None, "utility")
+    merged = merge_batches(first, rec.drain())
+    assert {k: d.kind for k, d in merged.fingerprints.items()} == {FP_A: "insert", FP_B: "utility"}

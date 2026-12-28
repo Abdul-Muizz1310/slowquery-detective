@@ -20,9 +20,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import InMemoryStoreWriter, install
-from slowquery_detective.core.rules.base import Suggestion
+from slowquery_detective.core.verdict import Finding, Verdict
 from slowquery_detective.recorder import Batch
-from tests.rule_contexts import candidate
+from slowquery_detective.testing import _finding
 
 UNREACHABLE = "postgresql+asyncpg://u:p@127.0.0.1:1/db"
 FP = "0123456789abcdef"
@@ -56,7 +56,7 @@ async def _client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
 
 
 def _observe(app: FastAPI, ms: float, rid: str | None, fp: str = FP, sql: str = SQL) -> None:
-    app.state.slowquery_runtime.recorder.observe(fp, sql, ms, rid)
+    app.state.slowquery_runtime.recorder.observe(fp, sql, ms, rid, "select")
 
 
 # ---------------------------------------------------------------------------
@@ -248,21 +248,17 @@ async def test_25_detail_shape(engine: AsyncEngine) -> None:
     async with _client(app) as c:
         _observe(app, 50.0, "R1")
         store = app.state.slowquery_store
-        await store.upsert_plan(FP, {"Plan": {"Node Type": "Seq Scan"}}, 3.0, datetime.now(UTC))
-        await store.insert_suggestions(
-            FP,
-            [
-                Suggestion(
-                    kind="index",
-                    index=candidate("orders", "user_id"),
-                    rationale="seq scan",
-                    confidence=0.9,
-                    source="rules",
-                    rule_name="selective_seq_scan",
-                )
-            ],
+        await store.upsert_plan(
+            "paper-trail", FP, {"Plan": {"Node Type": "Seq Scan"}}, 3.0, datetime.now(UTC)
         )
+        refused = Finding(
+            _finding("refused", "a").suggestion,
+            Verdict(status="unverified", reason="extension_missing"),
+        )
+        findings = [_finding("checked", "b"), refused, _finding("words")]
+        await store.replace_plan_suggestions("paper-trail", FP, findings, datetime.now(UTC))
         body = (await c.get(f"/_slowquery/queries/{FP}")).json()
+        listed = (await c.get("/_slowquery/queries")).json()
     assert set(body) == {
         "fingerprint",
         "canonical_sql",
@@ -274,6 +270,13 @@ async def test_25_detail_shape(engine: AsyncEngine) -> None:
     assert body["canonical_sql"] == SQL
     assert set(body["explain_plan"]) == {"plan_json", "cost", "captured_at"}
     assert set(body["suggestions"][0]) == {"kind", "source", "sql", "rationale", "applied_at"}
+    # 0.2 clients cannot read a verdict, so they never see advice that failed its check.
+    assert [s["rationale"] for s in body["suggestions"]] == [
+        "because of checked",
+        "because of words",
+    ]
+    assert body["suggestions"] == body["fingerprint"]["suggestions"] == listed[0]["suggestions"]
+    assert [s["applied_at"] for s in body["suggestions"]] == [None, None]
     assert body["recent_samples"][0]["request_id"] == "R1"
     assert set(body["recent_samples"][0]) == {"duration_ms", "request_id", "sampled_at"}
 
@@ -308,10 +311,29 @@ async def test_44_unreachable_store_serves_503_then_recovers(
         assert any(r.levelname == "ERROR" for r in caplog.records)
         assert (await c.get("/_slowquery/queries")).status_code == 503
         store.up = True
+        assert (await c.get("/_slowquery/queries")).status_code == 503
+        assert store.starts == 1  # neither read tried: the first retry waits a second
+        await asyncio.sleep(1.05)
         resp = await c.get("/_slowquery/queries", params={"request_id": "R1"})
         assert resp.status_code == 200
         # Data observed while the store was down was held and written once it came up.
         assert [r["call_count"] for r in resp.json()] == [1]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/_slowquery/queries", "/_slowquery/queries?request_id=R1", f"/_slowquery/queries/{FP}"],
+)
+async def test_44_a_store_that_fails_a_read_serves_503(engine: AsyncEngine, path: str) -> None:
+    class FailingReads(InMemoryStoreWriter):
+        async def list_queries(self, *_: Any, **__: Any) -> Any:
+            raise ConnectionResetError("dropped")
+
+        request_view = get_query = list_queries
+
+    async with _client(_app(engine, store=FailingReads())) as c:
+        resp = await c.get(path)
+    assert (resp.status_code, resp.json()) == (503, {"detail": "slowquery store unavailable"})
 
 
 class FailingWrites(InMemoryStoreWriter):
@@ -335,8 +357,8 @@ async def test_44_failed_flush_keeps_the_batch_for_the_next_one(engine: AsyncEng
         _observe(app, 6.0, "R1")
         store.fail = False
         await runtime.flush()
-        rows = await store.list_request_queries("paper-trail", "R1", since=None, limit=50)
-    assert [(r.call_count, r.total_ms) for r in rows] == [(2, 11.0)]
+        rows = (await store.request_view("paper-trail", "R1", limit=50)).statements
+    assert [(r.calls, r.total_ms) for r in rows] == [(2, 11.0)]
 
 
 # ---------------------------------------------------------------------------
@@ -388,8 +410,7 @@ async def test_53_shutdown_flushes_pending_and_leaves_no_tasks(engine: AsyncEngi
     assert "ExplainWorker" not in after
     # The final flush wrote the pending observation before the store closed.
     assert [
-        r.call_count
-        for r in await store.list_request_queries("paper-trail", "R1", since=None, limit=5)
+        r.calls for r in (await store.request_view("paper-trail", "R1", limit=5)).statements
     ] == [1]
     assert not engine.sync_engine._slowquery_attached
 

@@ -41,6 +41,7 @@ ROOT_ALL = [
     "current_request_id",
     "install",
     "request_scope",
+    "trust_current_request",
 ]
 
 CORE_ALL = [

@@ -20,6 +20,7 @@ from slowquery_detective.core.rules.base import (
 )
 from slowquery_detective.core.rules.function_in_where import FunctionInWhere
 from slowquery_detective.core.rules.join_key_index import JoinKeyIndex
+from slowquery_detective.core.rules.n_plus_one import NPlusOne
 from slowquery_detective.core.rules.select_star_wide_table import SelectStarWideTable
 from slowquery_detective.core.rules.selective_seq_scan import SelectiveSeqScan
 from slowquery_detective.core.rules.sort_without_index import SortWithoutIndex
@@ -44,6 +45,7 @@ def default_rules() -> tuple[Rule, ...]:
         SortWithoutIndex(),
         FunctionInWhere(),
         SelectStarWideTable(),
+        NPlusOne(),
     )
 
 

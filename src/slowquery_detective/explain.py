@@ -22,7 +22,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -40,9 +42,16 @@ from slowquery_detective.core.catalog import CatalogFacts
 from slowquery_detective.core.fingerprint import Fingerprint, is_explainable, quiet_parse
 from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.rules import run_rules
-from slowquery_detective.core.rules.base import Rule, RuleContext, RuleSettings, Suggestion
+from slowquery_detective.core.rules.base import (
+    Rule,
+    RuleContext,
+    RuleResult,
+    RuleSettings,
+    Suggestion,
+)
 from slowquery_detective.core.scrub import scrub_plan
 from slowquery_detective.core.verdict import Finding, VerifySettings
+from slowquery_detective.logs import RateLimitedLog
 from slowquery_detective.pg_store import connect_args_for
 from slowquery_detective.store import StoreWriter
 from slowquery_detective.store_url import normalise_store_url
@@ -76,9 +85,8 @@ _SQLSTATE_OUTCOMES: Final[dict[str, ExplainOutcome]] = {
     "42704": "undefined_object",
 }
 
-# When the cooldown map grows past this many fingerprints, expired entries are
-# dropped, so it is bounded by the number of fingerprints explained recently.
-COOLDOWN_PRUNE_AT = 10_000
+# Fingerprints that cool down at once. One more ends the oldest cooldown early.
+MAX_COOLDOWNS: Final = 10_000
 
 # Statement kinds that mutate data if they reach the server. A plain EXPLAIN does
 # not execute its target; the worker still never sends any of these to it,
@@ -267,6 +275,7 @@ class ExplainWorker:
         rules: Sequence[Rule],
         explainer: ExplainerCallable | None,
         *,
+        service: str,
         options: ExplainOptions | None = None,
         rule_settings: RuleSettings | None = None,
         verify_settings: VerifySettings | None = None,
@@ -288,6 +297,7 @@ class ExplainWorker:
         self._engine_factory = engine_factory
         self._engine: AsyncEngine | None = None
         self._store = store
+        self._service = service
         self._rules = tuple(rules)
         self._rule_settings = rule_settings or RuleSettings()
         self._catalog = catalog or CatalogLookup(now=now)
@@ -297,17 +307,21 @@ class ExplainWorker:
         self._wall_clock = wall_clock
 
         self._queue: asyncio.Queue[ExplainJob] = asyncio.Queue(maxsize=self._options.queue_size)
+        # Fingerprints in the queue or on their way to it, so never more than the queue holds.
         self._queued: set[str] = set()
+        self._queued_lock = threading.Lock()  # hooks of a sync engine run on any thread
         self._task: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         # fingerprint id -> monotonic time until which it is not explained again.
-        self._cooldown_until: dict[str, float] = {}
+        # The cooldown is one length, so the order of insertion is the order of expiry.
+        self._cooldown_until: OrderedDict[str, float] = OrderedDict()
         # Jobs dropped because the queue was full; logged at WARNING.
         self._dropped_jobs = 0
         self._processed_jobs = 0
         self._outcomes: dict[ExplainOutcome, int] = dict.fromkeys(OUTCOMES, 0)
         self._settled = False  # the running job has its outcome
         self._logged_failures: set[ExplainOutcome] = set()
+        self._log = RateLimitedLog(_LOG, now=now)
         self._summary_at = now()
         self._summarized_jobs = 0
 
@@ -386,14 +400,26 @@ class ExplainWorker:
 
     def submit(self, job: ExplainJob) -> bool:
         """Queue ``job`` without blocking; safe to call from any thread."""
-        if not self.accepts(job.fingerprint.id):
+        fid = job.fingerprint.id
+        with self._queued_lock:
+            if not self.accepts(fid):
+                return False
+            full = len(self._queued) >= self._queue.maxsize
+            if full:
+                self._dropped_jobs += 1
+            else:
+                self._queued.add(fid)
+        if full:
+            self._log.warning(
+                "slowquery.worker.queue_full", extra={"dropped_total": self._dropped_jobs}
+            )
             return False
         loop = self._loop
-        if loop is not None and not loop.is_closed() and not _running_on(loop):
-            self._queued.add(job.fingerprint.id)
-            loop.call_soon_threadsafe(self._enqueue, job)
-            return True
-        return self._enqueue(job)
+        if loop is None or loop.is_closed() or _running_on(loop):
+            self._queue.put_nowait(job)
+        else:
+            loop.call_soon_threadsafe(self._queue.put_nowait, job)
+        return True
 
     @property
     def queued(self) -> int:
@@ -431,20 +457,6 @@ class ExplainWorker:
     # Internals
     # ------------------------------------------------------------------
 
-    def _enqueue(self, job: ExplainJob) -> bool:
-        try:
-            self._queue.put_nowait(job)
-        except asyncio.QueueFull:
-            self._queued.discard(job.fingerprint.id)
-            self._dropped_jobs += 1
-            _LOG.warning(
-                "slowquery.worker.queue_full",
-                extra={"fid": job.fingerprint.id, "dropped_total": self._dropped_jobs},
-            )
-            return False
-        self._queued.add(job.fingerprint.id)
-        return True
-
     async def _drain(self) -> None:
         while True:
             try:
@@ -464,7 +476,7 @@ class ExplainWorker:
                 self._settle("other")
             raise
         except Exception:
-            _LOG.error("slowquery.worker.process_error", exc_info=True)
+            self._log.error("slowquery.worker.process_error", exc_info=True)
         finally:
             self._processed_jobs += 1
         self._summarize_if_due()
@@ -509,9 +521,14 @@ class ExplainWorker:
 
     def _cool_down(self, fingerprint_id: str) -> None:
         now = self._now()
-        if len(self._cooldown_until) >= COOLDOWN_PRUNE_AT:
-            self._cooldown_until = {k: v for k, v in self._cooldown_until.items() if v > now}
-        self._cooldown_until[fingerprint_id] = now + self._options.cooldown_s
+        cooling = self._cooldown_until
+        cooling[fingerprint_id] = now + self._options.cooldown_s
+        cooling.move_to_end(fingerprint_id)
+        while cooling:
+            soonest = next(iter(cooling))
+            if cooling[soonest] > now and len(cooling) <= MAX_COOLDOWNS:
+                return
+            del cooling[soonest]
 
     async def _process_one(self, job: ExplainJob) -> None:
         fp = job.fingerprint
@@ -536,21 +553,19 @@ class ExplainWorker:
             findings += await self._ask_model(self._explainer, job, result)
 
         self._cool_down(fp.id)
+        confirmed_at = self._wall_clock()
         try:
             await self._store.upsert_plan(
-                fp.id, result.stored_plan, result.plan.total_cost, self._wall_clock()
+                self._service, fp.id, result.stored_plan, result.plan.total_cost, confirmed_at
             )
         except Exception:
-            _LOG.error("slowquery.worker.store_upsert_plan_error", exc_info=True)
+            self._log.error("slowquery.worker.store_upsert_plan_error", exc_info=True)
 
-        if findings:
-            try:
-                await self._store_findings(fp.id, findings)
-            except Exception:
-                _LOG.error("slowquery.worker.store_insert_suggestions_error", exc_info=True)
-
-    async def _store_findings(self, fingerprint_id: str, findings: Sequence[Finding]) -> None:
-        await self._store.insert_suggestions(fingerprint_id, [f.suggestion for f in findings])
+        try:
+            # Also when nothing was found: advice of an earlier plan must not stay.
+            await self._store.replace_plan_suggestions(self._service, fp.id, findings, confirmed_at)
+        except Exception:
+            self._log.error("slowquery.worker.store_insert_suggestions_error", exc_info=True)
 
     async def _ask_model(
         self, explainer: ExplainerCallable, job: ExplainJob, result: _Explained
@@ -576,7 +591,7 @@ class ExplainWorker:
                 )
         except Exception as exc:
             # The class only: a driver message can quote a parameter.
-            _LOG.error("slowquery.worker.explainer_error", extra={"error": type(exc).__name__})
+            self._log.error("slowquery.worker.explainer_error", extra={"error": type(exc).__name__})
             return ()
 
     @asynccontextmanager
@@ -637,12 +652,17 @@ class ExplainWorker:
             ),
             self._rules,
         )
-        for failure in result.failures:
-            _LOG.warning(
-                "slowquery_detective.rules.failure",
-                extra={"rule_name": failure.rule_name, "error": failure.error},
-            )
+        log_rule_failures(self._log, result)
         return result.suggestions
+
+
+def log_rule_failures(log: RateLimitedLog, result: RuleResult) -> None:
+    for failure in result.failures:
+        log.warning(
+            "slowquery_detective.rules.failure",
+            key=failure.rule_name,
+            extra={"rule_name": failure.rule_name, "error": failure.error},
+        )
 
 
 def _running_on(loop: asyncio.AbstractEventLoop) -> bool:

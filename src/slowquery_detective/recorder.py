@@ -9,7 +9,7 @@ three bounded in-memory aggregates under a lock:
   the slow threshold;
 - a list of slow samples (``duration_ms >= threshold_ms``).
 
-The runtime's flush loop takes everything with :meth:`Recorder.drain` and
+The runtime's flush loop takes everything with :meth:`Recorder.take` and
 hands the resulting immutable :class:`Batch` to the store. Batches combine
 with the pure :func:`merge_batches`, which is how a failed flush is retried
 without losing or double-counting what it held.
@@ -20,13 +20,16 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Final
+
+from slowquery_detective.core.sqltext import StatementKind
 
 MAX_FINGERPRINTS: Final = 10_000
 MAX_REQUESTS: Final = 10_000
 MAX_SAMPLES: Final = 1_000
+MAX_REQUEST_IDS: Final = 256
 
 RequestKey = tuple[str, str]
 """``(request_id, fingerprint_id)``."""
@@ -35,6 +38,7 @@ RequestKey = tuple[str, str]
 @dataclass(frozen=True, slots=True)
 class FingerprintDelta:
     canonical_sql: str
+    kind: StatementKind
     calls: int
     total_ms: float
     max_ms: float
@@ -81,6 +85,7 @@ EMPTY_BATCH: Final = Batch()
 def _merge_fp(a: FingerprintDelta, b: FingerprintDelta) -> FingerprintDelta:
     return FingerprintDelta(
         canonical_sql=a.canonical_sql,
+        kind=a.kind,
         calls=a.calls + b.calls,
         total_ms=a.total_ms + b.total_ms,
         max_ms=max(a.max_ms, b.max_ms),
@@ -145,6 +150,36 @@ def merge_batches(
     return Batch(fingerprints=fps, requests=reqs, samples=samples, dropped=dropped)
 
 
+@dataclass(frozen=True, slots=True)
+class Taken:
+    """What the recorder held, still as its own counters: ``[calls, total, max, first, last]``.
+
+    Building the records of a full recorder takes about 25 ms, so the flush does it in a thread.
+    """
+
+    fingerprints: Mapping[str, list[float]]
+    texts: Mapping[str, tuple[str, StatementKind]]
+    requests: Mapping[RequestKey, list[float]]
+    samples: Sequence[SlowSample]
+    dropped: int
+
+    def batch(self) -> Batch:
+        return Batch(
+            fingerprints={
+                k: FingerprintDelta(*self.texts[k], int(v[0]), v[1], v[2], v[3], v[4])
+                for k, v in self.fingerprints.items()
+            },
+            requests={
+                k: RequestDelta(int(v[0]), v[1], v[2], v[3], v[4]) for k, v in self.requests.items()
+            },
+            samples=tuple(self.samples),
+            dropped=self.dropped,
+        )
+
+    def is_empty(self) -> bool:
+        return not (self.fingerprints or self.requests or self.samples or self.dropped)
+
+
 class Recorder:
     """Thread-safe accumulator fed by the hooks, drained by the flush loop."""
 
@@ -156,21 +191,28 @@ class Recorder:
         max_fingerprints: int = MAX_FINGERPRINTS,
         max_requests: int = MAX_REQUESTS,
         max_samples: int = MAX_SAMPLES,
+        max_request_ids: int = MAX_REQUEST_IDS,
     ) -> None:
         if not threshold_ms > 0:
             raise ValueError("threshold_ms must be > 0")
-        if min(max_fingerprints, max_requests, max_samples) <= 0:
+        if min(max_fingerprints, max_requests, max_samples, max_request_ids) <= 0:
             raise ValueError("bounds must be > 0")
         self.threshold_ms = float(threshold_ms)
         self._clock = clock
         self._max_fingerprints = max_fingerprints
         self._max_requests = max_requests
         self._max_samples = max_samples
+        self._max_request_ids = max_request_ids
+        # Since the process started: statements under an id that is not trusted, and statements
+        # whose trusted id came after the flush window had taken all the ids it may.
+        self.untrusted_statements = 0
+        self.dropped_request_ids = 0
         self._lock = threading.Lock()
-        # Mutable accumulators: [calls, total, max, first, last] (+ sql for fps).
+        # Mutable accumulators: [calls, total, max, first, last] (+ sql and kind for fps).
         self._fps: dict[str, list[float]] = {}
-        self._sql: dict[str, str] = {}
+        self._text: dict[str, tuple[str, StatementKind]] = {}
         self._reqs: dict[RequestKey, list[float]] = {}
+        self._ids: set[str] = set()
         self._samples: list[SlowSample] = []
         self._dropped = 0
 
@@ -180,8 +222,15 @@ class Recorder:
         canonical_sql: str,
         duration_ms: float,
         request_id: str | None,
+        kind: StatementKind,
+        *,
+        untrusted: bool = False,
     ) -> None:
-        """Record one statement. Never raises for bad input; counts it as dropped."""
+        """Record one statement. Never raises for bad input; counts it as dropped.
+
+        ``request_id`` is a trusted id or ``None``; ``untrusted`` says that it ran
+        under an id that did not count.
+        """
         now = self._clock()
         with self._lock:
             if not (math.isfinite(duration_ms) and duration_ms >= 0):
@@ -193,7 +242,7 @@ class Recorder:
                     self._dropped += 1
                     return
                 self._fps[fingerprint_id] = [1, duration_ms, duration_ms, now, now]
-                self._sql[fingerprint_id] = canonical_sql
+                self._text[fingerprint_id] = (canonical_sql, kind)
             else:
                 fp[0] += 1
                 fp[1] += duration_ms
@@ -201,6 +250,15 @@ class Recorder:
                     fp[2] = duration_ms
                 fp[4] = now
 
+            if untrusted:
+                self.untrusted_statements += 1
+            if request_id is not None and request_id not in self._ids:
+                if len(self._ids) < self._max_request_ids:
+                    self._ids.add(request_id)
+                else:
+                    self.dropped_request_ids += 1
+                    self._dropped += 1
+                    request_id = None
             if request_id is not None:
                 key = (request_id, fingerprint_id)
                 req = self._reqs.get(key)
@@ -222,24 +280,16 @@ class Recorder:
                 else:
                     self._samples.append(SlowSample(fingerprint_id, duration_ms, request_id, now))
 
-    def drain(self) -> Batch:
-        """Take everything recorded so far, leaving the recorder empty."""
+    def take(self) -> Taken:
+        """Take everything recorded so far in constant time, leaving the recorder empty."""
         with self._lock:
-            fps, sql, reqs = self._fps, self._sql, self._reqs
-            samples, dropped = self._samples, self._dropped
-            self._fps, self._sql, self._reqs = {}, {}, {}
+            taken = Taken(self._fps, self._text, self._reqs, self._samples, self._dropped)
+            self._fps, self._text, self._reqs, self._ids = {}, {}, {}, set()
             self._samples, self._dropped = [], 0
-        if not (fps or reqs or samples or dropped):
-            return EMPTY_BATCH
-        return Batch(
-            fingerprints={
-                k: FingerprintDelta(sql[k], int(v[0]), v[1], v[2], v[3], v[4])
-                for k, v in fps.items()
-            },
-            requests={k: RequestDelta(int(v[0]), v[1], v[2], v[3], v[4]) for k, v in reqs.items()},
-            samples=tuple(samples),
-            dropped=dropped,
-        )
+        return taken
+
+    def drain(self) -> Batch:
+        return self.take().batch()
 
 
 def with_percentiles(

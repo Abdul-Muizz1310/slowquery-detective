@@ -122,6 +122,7 @@ def _worker(engine: _SpyEngine) -> ExplainWorker:
         InMemoryStoreWriter(),
         [],
         None,
+        service="svc",
         engine_factory=lambda _host, _url: cast(AsyncEngine, engine),
         now=lambda: 0.0,
     )

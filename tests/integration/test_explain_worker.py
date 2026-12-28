@@ -61,10 +61,15 @@ class PlanStore(InMemoryStoreWriter):
         self.plans: dict[str, Any] = {}
 
     async def upsert_plan(
-        self, fingerprint_id: str, plan_json: Any, cost: float | None, captured_at: datetime
+        self,
+        service: str,
+        fingerprint_id: str,
+        plan_json: Any,
+        est_total_cost: float | None,
+        captured_at: datetime,
     ) -> None:
         self.plans[fingerprint_id] = plan_json
-        await super().upsert_plan(fingerprint_id, plan_json, cost, captured_at)
+        await super().upsert_plan(service, fingerprint_id, plan_json, est_total_cost, captured_at)
 
 
 def job(fid: str, canonical: str, statement: str, parameters: Any) -> ExplainJob:
@@ -78,7 +83,9 @@ def job(fid: str, canonical: str, statement: str, parameters: Any) -> ExplainJob
 
 
 def worker(engine: AsyncEngine, store: InMemoryStoreWriter, **options: Any) -> ExplainWorker:
-    return ExplainWorker(engine, store, default_rules(), None, options=ExplainOptions(**options))
+    return ExplainWorker(
+        engine, store, default_rules(), None, service="svc", options=ExplainOptions(**options)
+    )
 
 
 async def test_07_28_explicitly_cast_uuid_parameter_is_explained(engine: AsyncEngine) -> None:
@@ -172,7 +179,7 @@ async def test_33_submit_overhead_under_10us(engine: AsyncEngine) -> None:
     every job has its own fingerprint, so each call takes the enqueue path
     (a repeated fingerprint would take the cheaper already-queued path)."""
     rounds, batch = 10, 1_000
-    w = worker(engine, InMemoryStoreWriter(), max_queue_size=rounds * batch)
+    w = worker(engine, InMemoryStoreWriter(), queue_size=rounds * batch)
     jobs = [job(f"{i:016x}", "select 1", "SELECT 1", ()) for i in range(rounds * batch)]
     per_call: list[float] = []
     for r in range(rounds):

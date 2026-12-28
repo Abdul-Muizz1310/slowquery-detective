@@ -5,7 +5,8 @@ Public surface::
     from slowquery_detective import install
 
     install(app, engine, service="paper-trail",
-            store_url=DATABASE_URL, authorize=verify_platform_token)
+            store_url=DATABASE_URL, authorize=verify_platform_token,
+            trust_request=lambda request: request.state.principal == "bastion")
 
 Importing this module loads only the standard library, ``errors`` and
 ``tagging``. Every other public name loads on first attribute access
@@ -21,7 +22,7 @@ from importlib import metadata as _metadata
 from typing import TYPE_CHECKING
 
 from slowquery_detective.errors import MissingExtraError
-from slowquery_detective.tagging import current_request_id, request_scope
+from slowquery_detective.tagging import current_request_id, request_scope, trust_current_request
 
 if TYPE_CHECKING:
     from slowquery_detective.core import Rule, Suggestion
@@ -69,6 +70,7 @@ __all__ = [
     "current_request_id",
     "install",
     "request_scope",
+    "trust_current_request",
 ]
 
 

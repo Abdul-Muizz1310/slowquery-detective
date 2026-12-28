@@ -673,6 +673,43 @@ def test_RU_36_select_star_counts_the_output_columns(
 
 
 # --------------------------------------------------------------------------
+# n_plus_one: a traffic rule
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sql", "calls", "fires"),
+    [
+        ("SELECT a FROM s.t WHERE a = 1", 10, True),
+        ("SELECT a FROM s.t WHERE a = 1", 9, False),
+        ("SELECT a FROM s.t WHERE a = 1", None, False),
+        ("INSERT INTO s.t (a) VALUES (1)", 50, False),
+    ],
+)
+def test_RU_37_RU_38_RU_41_repeated_selects_of_one_request(
+    sql: str, calls: int | None, fires: bool
+) -> None:
+    result = run_rules(context(sql, None, request_calls=calls))
+    assert result.failures == ()
+    if not fires:
+        assert result.suggestions == ()
+        return
+    [suggestion] = result.suggestions
+    assert (suggestion.rule_name, suggestion.kind, suggestion.index, suggestion.confidence) == (
+        "n_plus_one",
+        "rewrite",
+        None,
+        0.75,
+    )
+    assert "10 times" in suggestion.rationale
+
+
+def test_the_n_plus_one_limit_is_a_setting() -> None:
+    ctx = context("SELECT a FROM s.t", None, request_calls=3, n_plus_one_min_calls=3)
+    assert [s.rule_name for s in run_rules(ctx).suggestions] == ["n_plus_one"]
+
+
+# --------------------------------------------------------------------------
 # Every default rule
 # --------------------------------------------------------------------------
 
@@ -682,7 +719,7 @@ def test_every_rule_abstains_without_a_plan() -> None:
     assert run_rules(ctx) == RuleResult(suggestions=(), failures=())
 
 
-def test_default_rules_are_new_objects_each_time() -> None:
+def test_RU_10_the_six_rules_are_new_objects_each_time() -> None:
     first, second = default_rules(), default_rules()
     assert [r.name for r in first] == [
         "selective_seq_scan",
@@ -690,6 +727,7 @@ def test_default_rules_are_new_objects_each_time() -> None:
         "sort_without_index",
         "function_in_where",
         "select_star_wide_table",
+        "n_plus_one",
     ]
     assert [r.name for r in first] == [r.name for r in second]
     assert not {id(r) for r in first} & {id(r) for r in second}
@@ -751,8 +789,9 @@ def test_PV_14_no_rationale_quotes_a_literal() -> None:
         relation("u", k=5, x=5),
         functions=LOWER,
     )
-    advice = [rule.apply(ctx) for rule in default_rules()]
-    assert [a.rule_name for a in advice if a is not None] == [r.name for r in default_rules()]
+    rules = [rule for rule in default_rules() if rule.name != "n_plus_one"]  # it reads no plan
+    advice = [rule.apply(ctx) for rule in rules]
+    assert [a.rule_name for a in advice if a is not None] == [r.name for r in rules]
     for suggestion_ in advice:
         assert suggestion_ is not None
         assert "zqsecret" not in suggestion_.rationale
