@@ -350,7 +350,10 @@ async def test_TR_19_a_host_shaped_like_inkthread(engine: AsyncEngine) -> None:
     async with client(app) as c:
         await c.get("/work", headers={"X-Request-Id": "OURS"} | PLATFORM)
         await c.get("/work", headers={"X-Request-Id": "THEIRS"})
-        assert await attributed(app, "OURS") == {"select ? as first": 2, "select ? as second": 1}
+        assert await attributed(app, "OURS") == {
+            "select cast(? as int) as first": 2,
+            "select cast(? as int) as second": 1,
+        }
         assert await attributed(app, "THEIRS") == {}
         assert (await c.get("/_slowquery/queries")).status_code == 403
         assert (await c.get("/_slowquery/queries", headers=PLATFORM)).status_code == 200

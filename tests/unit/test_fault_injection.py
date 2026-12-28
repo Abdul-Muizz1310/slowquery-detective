@@ -65,7 +65,8 @@ FAULTS: dict[str, Callable[[Patch], None]] = {
         hooks_module, "time", SimpleNamespace(perf_counter=boom)
     ),
     "hook: after": lambda patch: patch.setattr(hooks_module, "_take_start", boom),
-    "hook: request id": lambda patch: patch.setattr(hooks_module, "current_request_id", boom),
+    "hook: request id": lambda patch: patch.setattr(hooks_module, "current_tag", boom),
+    "trust hook": lambda _: None,
     "hook: fingerprint": lambda patch: patch.setattr(hooks_module, "_fingerprint", boom),
     "buffer": lambda patch: patch.setattr(RingBuffer, "record", boom),
     "recorder: observe": lambda patch: patch.setattr(Recorder, "observe", boom),
@@ -114,7 +115,8 @@ async def test_BD_17_a_broken_component_never_reaches_the_host(
             row = (await conn.execute(text(f"SELECT :n * 2 AS twice_{n}"), {"n": n})).scalar_one()
         return {"twice": row}
 
-    install(app, engine, service="one", store=store, authorize=allow)
+    trust = boom if fault == "trust hook" else lambda request: True
+    install(app, engine, service="one", store=store, authorize=allow, trust_request=trust)
     runtime: Runtime = app.state.slowquery_runtime
     # The host is SQLite, which has no EXPLAIN (FORMAT JSON): give the worker a stand-in server.
     monkeypatch.setattr(runtime.recorder, "threshold_ms", 0.0)

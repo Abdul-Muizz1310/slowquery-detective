@@ -61,8 +61,8 @@ async def test_TR_02_TR_19_only_the_platform_request_is_stored(
         )
         everything = await c.get("/_slowquery/queries", headers=PLATFORM)
     assert {r["fingerprint"]: r["call_count"] for r in ours.json()} == {
-        "select ?::integer as first": 2,
-        "select ?::integer as second": 1,
+        "select cast(? as int) as first": 2,
+        "select cast(? as int) as second": 1,
     }
     assert theirs.json() == []
     assert sum(r["call_count"] for r in everything.json()) == 6

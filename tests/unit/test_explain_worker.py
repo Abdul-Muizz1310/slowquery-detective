@@ -587,7 +587,7 @@ async def test_22_23_stop_twice_and_restart() -> None:
 
 
 async def test_07_10_worker_task_runs_in_an_empty_context() -> None:
-    from slowquery_detective.tagging import _REQUEST_ID, current_request_id
+    from slowquery_detective.tagging import current_request_id, request_scope
 
     seen: list[str | None] = []
 
@@ -601,11 +601,8 @@ async def test_07_10_worker_task_runs_in_an_empty_context() -> None:
             return Peek._Conn(self)
 
     w = worker(Peek())
-    token = _REQUEST_ID.set("R-started-inside-a-request")
-    try:
+    with request_scope("R-started-inside-a-request"):
         await w.start()
-    finally:
-        _REQUEST_ID.reset(token)
     w.submit(job())
     for _ in range(50):
         if seen:

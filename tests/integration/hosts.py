@@ -47,8 +47,8 @@ def inkthread_host(engine: AsyncEngine, **install_options: Any) -> FastAPI:
     async def work() -> dict[str, int]:
         async with engine.connect() as conn:
             for n in (1, 2):
-                await conn.execute(text("SELECT :n AS first"), {"n": n})
-            await conn.execute(text("SELECT :n AS second"), {"n": 3})
+                await conn.execute(text("SELECT CAST(:n AS INTEGER) AS first"), {"n": n})
+            await conn.execute(text("SELECT CAST(:n AS INTEGER) AS second"), {"n": 3})
         return {"statements": 3}
 
     app.add_middleware(PlatformAuth)

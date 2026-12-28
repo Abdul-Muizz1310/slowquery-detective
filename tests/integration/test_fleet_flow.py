@@ -151,6 +151,7 @@ def build_app(engine: AsyncEngine, pg: PostgresContainer, **kw: Any) -> FastAPI:
 
     kw.setdefault("authorize", _allow)
     kw.setdefault("store_url", asyncpg_url(pg))
+    kw.setdefault("trust_request", lambda request: True)  # each case is about a trusted request
     install(app, engine, service="paper-trail", **kw)
     return app
 
