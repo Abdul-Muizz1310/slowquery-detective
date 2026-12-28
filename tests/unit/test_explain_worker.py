@@ -741,6 +741,60 @@ async def test_EX_06_stop_logs_a_summary_only_after_work(caplog: pytest.LogCaptu
     assert [r.message for r in caplog.records] == ["slowquery_detective.explain.summary"]
 
 
+async def test_EX_06_a_job_that_stop_cancels_still_counts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Stuck(ExplainerSpy):
+        async def __call__(self, *_: Any, **__: Any) -> Suggestion | None:
+            await asyncio.sleep(60)
+            return None
+
+    in_explain = worker(FakeEngine(delay=60.0))
+    after_explain = worker(rules=RulesSpy([]), explainer=Stuck())
+    with caplog.at_level(logging.INFO, logger="slowquery_detective.explain"):
+        for w in (in_explain, after_explain):
+            await w.start()
+            w.submit(job())
+            await asyncio.sleep(0.05)
+            await w.stop()
+            assert w.processed_jobs == 1
+    assert (counted(in_explain), counted(after_explain)) == ({"other": 1}, {"ok": 1})
+    summaries = [r for r in caplog.records if r.message == "slowquery_detective.explain.summary"]
+    assert len(summaries) == 2
+
+
+async def test_EX_06_an_idle_worker_logs_its_summary_on_time(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The wait counts from the last summary, not from the last job."""
+    monkeypatch.setattr(explain_module, "SUMMARY_INTERVAL_S", 0.4)
+    w = worker()
+    with caplog.at_level(logging.INFO, logger="slowquery_detective.explain"):
+        await w.start()
+        await asyncio.sleep(0.3)
+        w.submit(job())
+        await asyncio.sleep(0.25)  # 0.55 s after the start; a full wait after the job ends at 0.7
+        assert [r.message for r in caplog.records] == ["slowquery_detective.explain.summary"]
+        await w.stop()
+
+
+def test_a_job_left_on_a_dead_loop_can_be_queued_again() -> None:
+    w = worker()
+
+    async def leave_one() -> None:
+        await w.start()
+        w.submit(job())
+        await w.stop()
+
+    async def again() -> None:
+        await w.start()
+        assert w.accepts(FID)
+        await w.stop()
+
+    asyncio.run(leave_one())
+    asyncio.run(again())
+
+
 def test_EX_06_the_outcomes_are_the_specs() -> None:
     assert OUTCOMES == (
         "ok",
@@ -818,6 +872,7 @@ async def test_EX_08_without_a_url_explain_connects_as_the_host_does(
     engine = w.explain_engine
     assert engine is not None
     assert engine.pool is not host.pool
+    assert engine.sync_engine.hide_parameters  # SQLAlchemy's own log would show them (H4)
     assert (engine.pool.size(), engine.pool._max_overflow) == (1, 0)  # type: ignore[attr-defined]
     await w.close()
 
@@ -841,6 +896,7 @@ async def test_EX_10_each_start_has_a_new_engine(built: list[tuple[str, dict[str
         "pool_timeout": 2,
         "pool_pre_ping": True,
         "pool_recycle": 300,
+        "hide_parameters": True,
         "connect_args": connect_args_for(url),
     }
     assert len(built) == 2

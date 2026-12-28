@@ -115,6 +115,23 @@ async def test_EX_17_types_and_index_flags(conn: AsyncConnection, lab: asyncpg.C
         await lab.execute('DROP TABLE public."Raw Data"')
 
 
+async def test_EX_17_an_inheritance_parent_uses_its_own_statistics(
+    conn: AsyncConnection, lab: asyncpg.Connection
+) -> None:
+    """Postgres keeps two rows per column for a parent: its own, and one with its children."""
+    await lab.execute(
+        "CREATE TABLE public.parent (kind int); CREATE TABLE public.child () INHERITS (public.parent);"
+        "INSERT INTO public.parent SELECT g % 3 FROM generate_series(1, 300) g;"
+        "INSERT INTO public.child SELECT g FROM generate_series(1, 300) g; ANALYZE public.parent"
+    )
+    try:
+        found = (await facts(conn, scan("public", "parent"))).relation("public", "parent")
+        assert found is not None
+        assert [(c.name, c.n_distinct) for c in found.columns] == [("kind", 3)]
+    finally:
+        await lab.execute("DROP TABLE public.child, public.parent")
+
+
 async def test_EX_17_every_relation_of_the_plan_is_read_once(conn: AsyncConnection) -> None:
     plan = scan("lab", "orders").model_copy(
         update={
