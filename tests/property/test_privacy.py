@@ -2,8 +2,7 @@
 
 Every property runs at least 200 examples. A literal is a sentinel of at least
 four characters from an alphabet no template word can contain, so a substring
-check is exact. PV-10 (routes) waits for the fingerprint rewrite of Task 4: the
-0.2 algorithm still stores sqlglot's Command text for utility statements.
+check is exact. PV-10 (the routes) waits for the v1 routes (T12b).
 """
 
 from __future__ import annotations
@@ -12,15 +11,19 @@ import json
 import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
+from sqlalchemy import create_engine
 
-from slowquery_detective.core.fingerprint import fingerprint
+from slowquery_detective.buffer import RingBuffer
+from slowquery_detective.core.fingerprint import clear_caches, fingerprint
 from slowquery_detective.core.scrub import scrub_plan
 from slowquery_detective.core.sqltext import normalize
+from slowquery_detective.hooks import Observation, attach, detach
 
 EXAMPLES = 300
 
@@ -154,14 +157,11 @@ def test_PV_08_no_literal_in_the_normalized_text(case: tuple[str, str]) -> None:
     assert sentinel.lower() not in normalize(sql).text.lower()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="Task 4 rewrites fingerprint() on top of core.sqltext; 0.2 still leaks"
-)
 @settings(max_examples=EXAMPLES, deadline=None)
 @given(statements)
 def test_PV_08_no_literal_in_the_canonical_text(case: tuple[str, str]) -> None:
     sql, sentinel = case
-    assert sentinel.lower() not in fingerprint(sql)[1].lower()
+    assert sentinel.lower() not in fingerprint(sql).canonical_sql.lower()
 
 
 @settings(max_examples=EXAMPLES, deadline=None)
@@ -298,8 +298,42 @@ def _all_loggers_debug() -> Iterator[_Capture]:
 @given(statements)
 def test_PV_09_no_log_record_holds_a_literal(case: tuple[str, str]) -> None:
     sql, sentinel = case
+    clear_caches()
     with _all_loggers_debug() as handler:
         fingerprint(sql)
+    assert [t for t in handler.text if sentinel.lower() in t.lower()] == []
+
+
+@settings(max_examples=EXAMPLES, deadline=None)
+@given(statements, st.booleans(), st.booleans())
+def test_PV_09_the_hook_path_logs_no_literal(
+    case: tuple[str, str], failing_callback: bool, statement_failed: bool
+) -> None:
+    """The listeners SQLAlchemy calls, with a statement that ran or raised, and a callback that raises."""
+    sql, sentinel = case
+    clear_caches()
+    seen: list[Observation] = []
+
+    def on_record(observation: Observation) -> None:
+        seen.append(observation)
+        if failing_callback:
+            raise RuntimeError("the runtime failed")
+
+    engine = create_engine("sqlite://")
+    attach(engine, RingBuffer(), on_record=on_record)
+    context = SimpleNamespace(executemany=False)
+    try:
+        with _all_loggers_debug() as handler:
+            engine.dispatch.before_cursor_execute(None, None, sql, (), context, False)
+            if statement_failed:
+                failure = SimpleNamespace(execution_context=context, statement=sql, parameters=())
+                engine.dispatch.handle_error(failure)
+            else:
+                engine.dispatch.after_cursor_execute(None, None, sql, (), context, False)
+    finally:
+        detach(engine)
+    [observation] = seen
+    assert sentinel.lower() not in observation.fingerprint.canonical_sql.lower()
     assert [t for t in handler.text if sentinel.lower() in t.lower()] == []
 
 

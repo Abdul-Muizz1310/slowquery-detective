@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 import slowquery_detective.hooks as hooks_mod
 from slowquery_detective import InMemoryStoreWriter, install
 from slowquery_detective.buffer import RingBuffer
+from slowquery_detective.core.fingerprint import fingerprint
 from slowquery_detective.core.rules import run_rules
 from slowquery_detective.explain import ExplainJob, ExplainWorker
 from slowquery_detective.hooks import Observation
@@ -22,7 +23,8 @@ from slowquery_detective.recorder import Batch, Recorder
 from slowquery_detective.runtime import Runtime
 
 UNREACHABLE = "postgresql+asyncpg://u:p@127.0.0.1:1/db"
-FP = "0123456789abcdef"
+SQL = "SELECT * FROM t WHERE id = $1"
+FP = fingerprint(SQL).id
 
 
 @pytest.fixture()
@@ -54,12 +56,13 @@ def _runtime(engine: AsyncEngine, store: InMemoryStoreWriter | None = None, **kw
     return runtime
 
 
-def _obs(ms: float, *, rid: str | None = None, executemany: bool = False) -> Observation:
+def _obs(
+    ms: float, *, rid: str | None = None, executemany: bool = False, sql: str = SQL
+) -> Observation:
     return Observation(
-        fingerprint_id=FP,
-        canonical_sql="select * from t where id = ?",
+        fingerprint=fingerprint(sql),
         duration_ms=ms,
-        statement="SELECT * FROM t WHERE id = $1",
+        statement=sql,
         parameters=(5,),
         executemany=executemany,
         request_id=rid,
@@ -107,6 +110,36 @@ def test_08_executemany_is_sampled_but_never_explained(engine: AsyncEngine) -> N
     rt.observe(_obs(500.0, executemany=True))
     assert rt.worker.queued == 0
     assert len(rt.recorder.drain().samples) == 1
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("INSERT INTO t (a) VALUES ($1)", id="EX-11-insert"),
+        pytest.param("WITH d AS (DELETE FROM t RETURNING id) SELECT * FROM d", id="EX-11-cte"),
+        pytest.param("SELECT * FROM t WHERE id = $1 FOR UPDATE", id="EX-12-for-update"),
+        pytest.param("SELECT * FROM t WHERE id = $1 FOR KEY SHARE", id="EX-12-key-share"),
+        pytest.param("SELECT " + "b" * 8_200 + " FROM t WHERE id = $1", id="EX-13-over-the-cap"),
+        pytest.param("SELECT 'a'%s, 1", id="PV-20-cut"),
+        pytest.param("CALL f($1)", id="utility"),
+    ],
+)
+def test_EX_11_EX_12_EX_13_only_explainable_statements_make_a_job(
+    engine: AsyncEngine, sql: str
+) -> None:
+    rt = _runtime(engine, threshold_ms=100)
+    rt.observe(_obs(500.0, sql=sql))
+    assert rt.worker.queued == 0  # so no parameters are held
+    assert rt.refused_not_explainable == 1
+    assert len(rt.recorder.drain().samples) == 1  # the statement itself is recorded
+
+
+def test_EX_12_only_slow_statements_count_as_refused(engine: AsyncEngine) -> None:
+    rt = _runtime(engine, threshold_ms=100)
+    rt.observe(_obs(99.0, sql="INSERT INTO t (a) VALUES ($1)"))
+    rt.observe(_obs(500.0))
+    assert rt.refused_not_explainable == 0
+    assert rt.worker.queued == 1
 
 
 def test_13_cooling_down_fingerprint_is_not_resubmitted(engine: AsyncEngine) -> None:

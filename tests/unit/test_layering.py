@@ -45,10 +45,14 @@ ROOT_ALL = [
 
 CORE_ALL = [
     "ExplainPlanOut",
+    "FINGERPRINT_SCHEME",
+    "Fingerprint",
+    "FingerprintPath",
     "QueryDetail",
     "QueryRow",
     "Rule",
     "SampleOut",
+    "StatementKind",
     "Suggestion",
     "SuggestionKind",
     "SuggestionOut",
@@ -98,7 +102,7 @@ def test_API_01_root_and_core_work_with_fastapi_httpx_blocked() -> None:
         import slowquery_detective.core as core
         fp = core.fingerprint("SELECT 1")
         plan = {"Plan": {"Node Type": "Result"}}
-        assert isinstance(core.run_rules(plan, fp[1], fingerprint_id=fp[0]), list)
+        assert isinstance(core.run_rules(plan, fp.canonical_sql, fingerprint_id=fp.id), list)
         for name in ("fastapi", "starlette", "httpx"):
             assert name not in sys.modules, name
         print("ok")

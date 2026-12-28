@@ -49,8 +49,9 @@ from typing import Any
 
 import pytest
 
+import slowquery_detective.core.fingerprint as fp_module
 from slowquery_detective.buffer import Percentiles
-from slowquery_detective.core.fingerprint import _fingerprint_cached, fingerprint
+from slowquery_detective.core.fingerprint import fingerprint
 
 _BENCH_PATH = Path(__file__).resolve().parents[2] / "benchmarks" / "bench_detective.py"
 
@@ -115,16 +116,29 @@ def test_02_reports_both_cold_and_cached_fingerprint_paths(bench: ModuleType) ->
 # ---------------------------------------------------------------------------
 
 
-def test_03_cold_fingerprint_case_never_touches_the_lru_cache(bench: ModuleType) -> None:
+@pytest.fixture()
+def tokenized(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every statement the tokenizer reads: a cache hit reads none."""
+    seen: list[str] = []
+    real = fp_module.normalize
+
+    def _spy(sql: str) -> object:
+        seen.append(sql)
+        return real(sql)
+
+    monkeypatch.setattr(fp_module, "normalize", _spy)
+    return seen
+
+
+def test_03_cold_fingerprint_case_never_touches_the_caches(
+    bench: ModuleType, tokenized: list[str]
+) -> None:
     case = _case(bench, "fingerprint:simple_select (cold)")
-    # Prime the cache so a memoized call would be a *hit*, not a miss.
-    case.fn()
-    before = _fingerprint_cached.cache_info()
+    fp_module.clear_caches()
     for _ in range(5):
         case.fn()
-    after = _fingerprint_cached.cache_info()
-    assert after.hits == before.hits, "cold benchmark is being served by the LRU cache"
-    assert after.misses == before.misses, "cold benchmark is populating the LRU cache"
+    assert len(tokenized) == 5, "cold benchmark is being served by a cache"
+    assert len(fp_module.FRONT_CACHE) == 0, "cold benchmark is populating a cache"
 
 
 def test_03b_cold_fingerprint_case_returns_the_same_result_as_the_public_api(
@@ -141,15 +155,15 @@ def test_03b_cold_fingerprint_case_returns_the_same_result_as_the_public_api(
 # ---------------------------------------------------------------------------
 
 
-def test_04_cached_fingerprint_case_registers_lru_hits(bench: ModuleType) -> None:
+def test_04_cached_fingerprint_case_is_served_by_the_front_cache(
+    bench: ModuleType, tokenized: list[str]
+) -> None:
     case = _case(bench, "fingerprint:simple_select (cached)")
     case.fn()  # ensure the entry exists
-    before = _fingerprint_cached.cache_info()
+    tokenized.clear()
     for _ in range(5):
         case.fn()
-    after = _fingerprint_cached.cache_info()
-    assert after.hits == before.hits + 5
-    assert after.misses == before.misses
+    assert tokenized == []
 
 
 # ---------------------------------------------------------------------------

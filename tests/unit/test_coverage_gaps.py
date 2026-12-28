@@ -14,7 +14,6 @@ import respx
 from pydantic import SecretStr
 
 import slowquery_detective.llm_explainer as llm_module
-from slowquery_detective.core.fingerprint import fingerprint
 from slowquery_detective.core.rules.base import (
     Suggestion,
     coerce_int,
@@ -29,49 +28,6 @@ from slowquery_detective.llm_explainer import LlmConfig
 from slowquery_detective.llm_explainer import explain as llm_explain
 
 FID = "abcdef0123456789"
-
-
-# =========================================================================
-# fingerprint.py — lines 88, 103, 120-121
-# =========================================================================
-
-
-def test_fingerprint_sqlglot_parse_returns_none():
-    """Line 88: tree = sqlglot.parse_one(...) returns None => return None.
-
-    In practice sqlglot.parse_one doesn't return None, but we can patch it.
-    This exercises line 87-88 (if tree is None: return None) causing
-    fallback to regex.
-    """
-    with patch("sqlglot.parse_one", return_value=None):
-        fid, canon = fingerprint("SELECT 1")
-    assert len(fid) == 16
-    assert canon  # fell back to regex
-
-
-def test_fingerprint_null_literal_replaced():
-    """Lines 102-103: exp.Null nodes are replaced with Placeholder."""
-    fid_a, canon_a = fingerprint("SELECT * FROM t WHERE x IS NULL")
-    fid_b, canon_b = fingerprint("SELECT * FROM t WHERE x IS NULL")
-    assert fid_a == fid_b
-    # NULL should be replaced with ?
-    assert "null" not in canon_a or "?" in canon_a
-
-
-def test_fingerprint_recursion_in_walk_falls_back():
-    """Lines 120-121: except Exception in _canonicalize_via_sqlglot body.
-
-    When tree.find_all / replace raises, it returns None and falls
-    back to regex.
-    """
-    with patch("sqlglot.parse_one") as mock_parse:
-        mock_tree = MagicMock()
-        mock_tree.find_all.side_effect = RecursionError("too deep")
-        mock_parse.return_value = mock_tree
-        fid, canon = fingerprint("SELECT * FROM users WHERE id = 1")
-    assert len(fid) == 16
-    # Fell back to regex, so "1" should be replaced with "?"
-    assert "?" in canon
 
 
 # =========================================================================
