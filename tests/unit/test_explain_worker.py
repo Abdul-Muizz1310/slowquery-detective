@@ -229,7 +229,7 @@ def worker(
         rules or RulesSpy(),
         explainer,
         options=ExplainOptions(**options),
-        engine_factory=lambda _url: cast(AsyncEngine, fake),
+        engine_factory=lambda _host, _url: cast(AsyncEngine, fake),
         now=now,
     )
 

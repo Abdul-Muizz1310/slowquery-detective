@@ -115,7 +115,7 @@ def _worker(engine: _SpyEngine) -> ExplainWorker:
         InMemoryStoreWriter(),
         _no_rules,
         None,
-        engine_factory=lambda _url: cast(AsyncEngine, engine),
+        engine_factory=lambda _host, _url: cast(AsyncEngine, engine),
         now=lambda: 0.0,
     )
 

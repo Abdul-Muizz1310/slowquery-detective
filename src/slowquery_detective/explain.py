@@ -32,6 +32,7 @@ import sqlglot
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 from sqlglot import exp
 
 from slowquery_detective.core.fingerprint import Fingerprint, is_explainable, quiet_parse
@@ -191,22 +192,51 @@ def _failure(exc: Exception, *, connected: bool) -> _JobError:
     return _JobError(outcome, type(cause).__name__, sqlstate)
 
 
-def _private_engine(url: str) -> AsyncEngine:
-    """The worker's engine: one connection, never the host's pool."""
+# One connection, never the host's pool.
+_POOL_SIZE: Final = 1
+_POOL_TIMEOUT_S: Final = 2
+_POOL_RECYCLE_S: Final = 300
+
+
+def _engine_for_url(url: str) -> AsyncEngine:
+    """The worker's engine on an ``explain_url`` of its own."""
     return create_async_engine(
         url,
-        pool_size=1,
+        pool_size=_POOL_SIZE,
         max_overflow=0,
-        pool_timeout=2,
+        pool_timeout=_POOL_TIMEOUT_S,
         pool_pre_ping=True,
-        pool_recycle=300,
+        pool_recycle=_POOL_RECYCLE_S,
         connect_args=connect_args_for(url),
     )
 
 
-def _explain_url(host: AsyncEngine, options: ExplainOptions) -> str:
+def _engine_like(host: AsyncEngine) -> AsyncEngine:
+    """The worker's engine on the host's database, connecting exactly as the host does.
+
+    The URL alone would lose what the host passes in ``connect_args`` (a TLS
+    context) or sets in a ``do_connect`` hook (a rotating password). The pool's
+    creator holds both; it opens a new connection and never takes one from the
+    host's pool.
+    """
+    pool = AsyncAdaptedQueuePool(
+        host.sync_engine.pool._creator,
+        pool_size=_POOL_SIZE,
+        max_overflow=0,
+        timeout=_POOL_TIMEOUT_S,
+        recycle=_POOL_RECYCLE_S,
+        pre_ping=True,
+    )
+    return create_async_engine(host.url, pool=pool)
+
+
+def _private_engine(host: AsyncEngine, url: str | None) -> AsyncEngine:
+    return _engine_like(host) if url is None else _engine_for_url(url)
+
+
+def _explain_url(options: ExplainOptions) -> str | None:
     if options.url is None:
-        return normalise_store_url(host.url.render_as_string(hide_password=False))
+        return None
     try:
         return normalise_store_url(options.url)
     except ValueError as exc:  # its message never holds the URL
@@ -254,7 +284,7 @@ class ExplainWorker:
         explainer: ExplainerCallable | None,
         *,
         options: ExplainOptions | None = None,
-        engine_factory: Callable[[str], AsyncEngine] = _private_engine,
+        engine_factory: Callable[[AsyncEngine, str | None], AsyncEngine] = _private_engine,
         now: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], datetime] = _utcnow,
     ) -> None:
@@ -266,7 +296,8 @@ class ExplainWorker:
         elif host.dialect.name != "postgresql":
             self._state = "disabled_not_postgres"
         else:
-            self._url = _explain_url(host, self._options)
+            self._url = _explain_url(self._options)
+        self._host = host
         self._engine_factory = engine_factory
         self._engine: AsyncEngine | None = None
         self._store = store
@@ -317,8 +348,8 @@ class ExplainWorker:
 
     async def open(self) -> None:
         """Create the private engine. It connects on the first job."""
-        if self._engine is None and self._url is not None:
-            self._engine = self._engine_factory(self._url)
+        if self._engine is None and self.enabled:
+            self._engine = self._engine_factory(self._host, self._url)
 
     async def close(self) -> None:
         engine, self._engine = self._engine, None
