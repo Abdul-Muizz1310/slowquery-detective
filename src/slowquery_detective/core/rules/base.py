@@ -28,7 +28,9 @@ RULE_NAME_PATTERN: Final = r"^[a-z][a-z0-9_]{0,47}$"
 class Suggestion(BaseModel):
     """One piece of advice from a rule or the LLM. An index suggestion holds a candidate, never SQL."""
 
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    model_config = ConfigDict(
+        extra="forbid", strict=True, frozen=True, json_schema_serialization_defaults_required=True
+    )
 
     kind: SuggestionKind
     rule_name: Annotated[str, Field(pattern=RULE_NAME_PATTERN)]  # "llm_fallback" for the LLM

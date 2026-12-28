@@ -42,7 +42,9 @@ Name = Annotated[str, AfterValidator(_check_name)]
 class IndexKey(BaseModel):
     """One index key: a column, or ``function(column)``."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", json_schema_serialization_defaults_required=True
+    )
 
     column: Name
     function: Annotated[str, Field(pattern=r"^[a-z_][a-z0-9_]{0,62}$")] | None = None
@@ -52,7 +54,9 @@ class IndexKey(BaseModel):
 class IndexCandidate(BaseModel):
     """A btree index a rule proposes: one to three distinct keys on one table."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", json_schema_serialization_defaults_required=True
+    )
 
     schema_name: Name
     table: Name

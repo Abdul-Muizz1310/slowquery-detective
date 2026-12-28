@@ -172,6 +172,7 @@
         }
       },
       "required": [
+        "api_version",
         "service",
         "query",
         "plan",
@@ -213,6 +214,7 @@
         }
       },
       "required": [
+        "api_version",
         "service",
         "items",
         "next_cursor"
@@ -343,6 +345,7 @@
         "p50_ms",
         "p95_ms",
         "p99_ms",
+        "percentiles_window_s",
         "has_plan",
         "suggestions"
       ],
@@ -536,6 +539,7 @@
         }
       },
       "required": [
+        "api_version",
         "service",
         "request_id",
         "statements",
@@ -648,6 +652,7 @@
         }
       },
       "required": [
+        "api_version",
         "library_version",
         "fingerprint_scheme",
         "service",

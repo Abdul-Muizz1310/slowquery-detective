@@ -8,18 +8,21 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, JsonValue
 from pydantic.json_schema import models_json_schema
 
-from slowquery_detective.core.rules.base import SuggestionKind, SuggestionSource
+from slowquery_detective.core.catalog import CatalogFacts
+from slowquery_detective.core.fingerprint import FINGERPRINT_SCHEME, Fingerprint
+from slowquery_detective.core.rules.base import Suggestion, SuggestionKind, SuggestionSource
 from slowquery_detective.core.verdict import Finding, VerificationReason, VerificationStatus
 
 SuggestionOrigin = Literal["plan", "traffic"]
 QueryKind = Literal["select", "insert", "update", "delete", "merge", "utility", "unknown"]
 
-_FROZEN = ConfigDict(extra="forbid", frozen=True)
+# A default is always written, so the schema calls the field required.
+_FROZEN = ConfigDict(extra="forbid", frozen=True, json_schema_serialization_defaults_required=True)
 
 
 class SuggestionOut(BaseModel):
@@ -368,10 +371,39 @@ def legacy_detail(row: QueryRowV1, plan: PlanV1 | None, samples: Sequence[Sample
     )
 
 
-def json_schema() -> dict[str, Any]:
-    """The JSON Schema of the v1 bodies, as ``docs/site/reference/http-v1.schema.json`` holds it."""
-    models = (QueryListV1, QueryDetailV1, RequestViewV1, StatusV1)
-    _, schema = models_json_schema(
-        [(model, "serialization") for model in models], title="slowquery-detective HTTP v1"
-    )
+class FingerprintV1(BaseModel):
+    """A fingerprint as the evidence bundle records it."""
+
+    model_config = _FROZEN
+
+    id: str
+    scheme: int
+    canonical_sql: str
+
+
+def fingerprint_v1(fp: Fingerprint) -> FingerprintV1:
+    return FingerprintV1(id=fp.id, scheme=FINGERPRINT_SCHEME, canonical_sql=fp.canonical_sql)
+
+
+def _schema_of(title: str, *models: type[BaseModel]) -> dict[str, JsonValue]:
+    _, schema = models_json_schema([(model, "serialization") for model in models], title=title)
     return schema
+
+
+def json_schema() -> dict[str, JsonValue]:
+    """The JSON Schema of the v1 bodies, as ``docs/site/reference/http-v1.schema.json`` holds it."""
+    return _schema_of(
+        "slowquery-detective HTTP v1", QueryListV1, QueryDetailV1, RequestViewV1, StatusV1
+    )
+
+
+def core_json_schema() -> dict[str, JsonValue]:
+    """The JSON Schema of the bundle's objects: ``docs/site/reference/core.schema.json``."""
+    return _schema_of(
+        "slowquery-detective core v1",
+        FingerprintV1,
+        CatalogFacts,
+        Suggestion,
+        SuggestionV1,
+        VerdictV1,
+    )
