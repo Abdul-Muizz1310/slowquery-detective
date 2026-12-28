@@ -126,7 +126,7 @@ async def test_BD_17_a_broken_component_never_reaches_the_host(
         [BrokenRule() if fault == "rules" else RulesSpy([])],
         async_boom if fault == "LLM" else None,
         service="one",
-        engine_factory=lambda *_: cast(AsyncEngine, FakeEngine()),
+        engine_factory=lambda *_: cast(AsyncEngine, FakeEngine(delay=0.01)),
     )
     if fault == "lifespan: attach":
         hooks_module.detach(engine)  # as after an earlier lifespan of the same app
@@ -142,7 +142,12 @@ async def test_BD_17_a_broken_component_never_reaches_the_host(
                     await asyncio.sleep(0)
                 own = await client.get("/_slowquery/queries")
                 assert own.status_code in (200, 503), own.text
-            await runtime.worker.process_pending()
+            async with asyncio.timeout(10):  # the worker may still hold the last job
+                while runtime.worker.queued or (
+                    fault is None and runtime.worker.processed_jobs < 5
+                ):
+                    await runtime.worker.process_pending()
+                    await asyncio.sleep(0.005)
 
     records = [r for r in caplog.records if r.name.startswith("slowquery_detective")]
     shown = "\n".join(
