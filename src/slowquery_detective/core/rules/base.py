@@ -114,7 +114,8 @@ def _existing_key(definition: str) -> Key | None:
     """Read one key of ``pg_get_indexdef``; ``None`` for an expression no candidate can equal.
 
     Postgres writes ``lower((email)::text)`` for ``lower(email)`` on a varchar
-    column, so casts and redundant parentheses go first.
+    column, so casts and redundant parentheses go first. A cast outside a call
+    is the index's own: ``(at::date)`` does not serve ``at``.
     """
     quoted: list[str] = []
 
@@ -122,12 +123,14 @@ def _existing_key(definition: str) -> Key | None:
         quoted.append(match[1].replace('""', '"'))
         return f"<{len(quoted) - 1}>"
 
-    text = _CAST_RE.sub("", _QUOTED_RE.sub(keep, definition))
+    text, casts = _CAST_RE.subn("", _QUOTED_RE.sub(keep, definition))
     changed = 1
     while changed:
         text, changed = _REDUNDANT_PARENS_RE.subn(lambda m: m[1] or m[2] or "", text)
     match = _KEY_RE.fullmatch(text)
     if match is None or (match["function"] is None) != (match["close"] is None):
+        return None
+    if casts and match["function"] is None:
         return None
     column = match["plain"] if match["quoted"] is None else quoted[int(match["quoted"])]
     return column, match["function"]
@@ -135,6 +138,11 @@ def _existing_key(definition: str) -> Key | None:
 
 def _keys(candidate: IndexCandidate) -> tuple[Key, ...]:
     return tuple((key.column, key.function) for key in candidate.keys)
+
+
+def _is_system_schema(name: str) -> bool:
+    """True where Postgres lets nobody create an index: the catalogs and temporary schemas."""
+    return name.startswith("pg_") or name == "information_schema"
 
 
 def _is_covered(candidate: IndexCandidate, catalog: CatalogFacts) -> bool:
@@ -181,6 +189,7 @@ def _merge(suggestions: list[Suggestion], catalog: CatalogFacts) -> list[Suggest
             return True
         return (
             best[index] is suggestion
+            and not _is_system_schema(index.schema_name)
             and not _is_covered(index, catalog)
             and not any(
                 (other.schema_name, other.table) == (index.schema_name, index.table)

@@ -7,7 +7,13 @@ from typing import Final
 from slowquery_detective.core.ddl import IndexCandidate, IndexKey
 from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.rules.base import RuleContext, Suggestion
-from slowquery_detective.core.rules.compose import compose, is_immutable, table_refs, walk
+from slowquery_detective.core.rules.compose import (
+    ScanTarget,
+    compose,
+    indexable,
+    is_immutable,
+    walk,
+)
 from slowquery_detective.core.rules.plan_text import scans_by_alias, sort_key
 
 _FULL_READS: Final = ("Seq Scan", "Bitmap Heap Scan")
@@ -53,13 +59,11 @@ class SortWithoutIndex:
         if scan is None or scan.node_type not in _FULL_READS:
             return None
         relation = ctx.catalog.relation(scan.schema_name or "", scan.relation_name or "")
-        if relation is None or column.name not in {facts.name for facts in relation.columns}:
+        if relation is None or column.name not in indexable(relation):
             return None
         if function is not None and not is_immutable(ctx.catalog, relation, column.name, function):
             return None
         return compose(
-            ctx.query,
-            table_refs(ctx.query, scan),
-            relation,
+            ScanTarget.of(ctx.query, scan, relation),
             trailing=IndexKey(column=column.name, function=function, descending=descending),
         )

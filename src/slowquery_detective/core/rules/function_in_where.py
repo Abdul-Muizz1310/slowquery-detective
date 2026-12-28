@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from slowquery_detective.core.ddl import IndexKey
 from slowquery_detective.core.rules.base import RuleContext, Suggestion
-from slowquery_detective.core.rules.compose import compose, is_immutable, table_refs, walk
+from slowquery_detective.core.rules.compose import ScanTarget, compose, is_immutable, walk
 
 
 class FunctionInWhere:
@@ -23,13 +23,11 @@ class FunctionInWhere:
             relation = ctx.catalog.relation(node.schema_name, node.relation_name)
             if relation is None:
                 continue
-            refs = table_refs(ctx.query, node)
-            for predicate in ctx.query.predicates:
+            target = ScanTarget.of(ctx.query, node, relation)
+            for predicate in target.predicates():
                 function, column = predicate.function, predicate.column
-                if (
-                    function is None
-                    or column.table not in refs
-                    or not is_immutable(ctx.catalog, relation, column.column, function)
+                if function is None or not is_immutable(
+                    ctx.catalog, relation, column.column, function
                 ):
                     continue
                 call = f"{function}({column.column})"
@@ -44,9 +42,7 @@ class FunctionInWhere:
                     ),
                     confidence=0.85,
                     index=compose(
-                        ctx.query,
-                        refs,
-                        relation,
+                        target,
                         first=IndexKey(column=column.column, function=function),
                     ),
                 )

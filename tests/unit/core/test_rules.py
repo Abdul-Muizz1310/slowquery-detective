@@ -576,7 +576,7 @@ def sort(ctx: RuleContext) -> IndexCandidate | None:
 def sort_plan(
     *keys: str, kind: str = "Sort", cost: float = 5_000.0, below: str = "Seq Scan"
 ) -> Any:
-    under = scan("t", filter=None).model_copy(update={"node_type": below})
+    under = scan("t").model_copy(update={"node_type": below})
     return node("Limit", node(kind, under, sort_key=keys, total_cost=cost))
 
 

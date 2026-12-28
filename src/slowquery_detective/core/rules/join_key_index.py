@@ -10,7 +10,7 @@ from slowquery_detective.core.catalog import RelationFacts
 from slowquery_detective.core.ddl import IndexCandidate, IndexKey
 from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.rules.base import RuleContext, Suggestion, leads_an_index
-from slowquery_detective.core.rules.compose import walk
+from slowquery_detective.core.rules.compose import indexable, walk
 from slowquery_detective.core.rules.plan_text import equal_columns, scans_by_alias
 
 _JOINS: Final = ("Hash Join", "Merge Join", "Nested Loop")
@@ -65,7 +65,7 @@ class JoinKeyIndex:
         if (
             relation is None
             or relation.reltuples < ctx.settings.seq_scan_min_table_rows
-            or column.name not in {facts.name for facts in relation.columns}
+            or column.name not in indexable(relation)
             or leads_an_index(relation, column.name)
         ):
             return None

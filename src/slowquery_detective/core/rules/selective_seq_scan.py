@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from slowquery_detective.core.rules.base import RuleContext, Suggestion
-from slowquery_detective.core.rules.compose import compose, table_refs, walk
+from slowquery_detective.core.rules.compose import ScanTarget, compose, walk
 
 
 def parallel_divisor(workers: int) -> float:
@@ -40,10 +40,10 @@ class SelectiveSeqScan:
             fraction = rows / relation.reltuples
             if fraction > ctx.settings.seq_scan_max_selectivity:
                 continue
-            refs = table_refs(ctx.query, node)
-            if not any(p.column.table in refs and p.function is None for p in ctx.query.predicates):
-                continue
-            index = compose(ctx.query, refs, relation)
+            target = ScanTarget.of(ctx.query, node, relation)
+            if not any(p.function is None for p in target.predicates()):
+                continue  # a sort key alone does not make the scan selective
+            index = compose(target)
             if index is None:
                 continue
             best_cost = node.total_cost

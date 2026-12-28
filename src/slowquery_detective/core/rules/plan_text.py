@@ -6,6 +6,7 @@ reaches the parser. A text that does not parse gives nothing.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 
 import sqlglot
@@ -16,6 +17,8 @@ from slowquery_detective.core.plan import PlanNode
 from slowquery_detective.core.query import column_of, conjuncts
 from slowquery_detective.core.scrub import scrub_expression
 
+_WORD_RE = re.compile(r'"((?:[^"]|"")+)"|([a-z_][a-z0-9_$]*)')
+
 
 def _parse(text: str) -> exp.Expression | None:
     try:
@@ -24,6 +27,29 @@ def _parse(text: str) -> exp.Expression | None:
     except Exception:  # the plan text is Postgres's; sqlglot may not know all of it
         return None
     return tree if isinstance(tree, exp.Expression) else None
+
+
+def applied_columns(scan: PlanNode) -> frozenset[str]:
+    """The columns ``scan`` itself tests: those in its ``Filter`` and ``Recheck Cond``.
+
+    A predicate of another scope or join side is not among them. When sqlglot
+    cannot parse a condition (``hashed SubPlan 1``), every word in it counts.
+    """
+    found: set[str] = set()
+    for text in (scan.filter, scan.recheck_cond):
+        if text is None:
+            continue
+        tree = _parse(text)
+        if tree is None:
+            words = _WORD_RE.findall(scrub_expression(text))
+            found.update(quoted.replace('""', '"') or plain for quoted, plain in words)
+        else:
+            found.update(
+                column.name
+                for column in tree.find_all(exp.Column)
+                if column.table in ("", scan.alias)
+            )
+    return frozenset(found)
 
 
 def _bare(node: exp.Expr) -> exp.Expr:
