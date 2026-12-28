@@ -23,6 +23,7 @@ from markdown_it.token import Token
 from pydantic import JsonValue
 
 from slowquery_detective.core.bundle import canonical_json, refuse_floats
+from slowquery_detective.core.fingerprint import FINGERPRINT_SCHEME
 from slowquery_detective.core.verdict import VerificationReason
 
 __all__ = [
@@ -456,6 +457,7 @@ MANDATORY_CASES: Final = (
     "function_index",
     "honest_refusal",
 )
+OPTIONAL_CASE: Final = "in_list_collapse"
 _DEC_RE: Final = re.compile(r"-?(0|[1-9][0-9]*)\.[0-9]+")
 _REASONS: Final = frozenset(get_args(VerificationReason))
 
@@ -689,6 +691,7 @@ class _CaseChecks:
         self._hypopg()
         self._after_the_index()
         self._demonstrates()
+        self._origins()
 
     def _own_rules(self) -> None:
         """28b, 28h and 28i: fixed texts, positions and times."""
@@ -698,6 +701,8 @@ class _CaseChecks:
         for k, rule in enumerate(self.rules):
             if (rule["kind"] == "index") != (rule["index"] is not None):
                 self.fail("28h", f"rule_findings[{k}].index")
+        if self.case["fingerprint"]["scheme"] != FINGERPRINT_SCHEME:
+            self.fail("28h", "fingerprint.scheme")
         for k, finding in enumerate(self.findings):
             if (finding["kind"] == "index") != (finding["sql"] is not None):
                 self.fail("28h", f"findings[{k}].sql")
@@ -711,6 +716,13 @@ class _CaseChecks:
                 self.fail("28b", "timings.method")
             if method["runs"] < 30:
                 self.fail("28h", "timings.method.runs")
+
+    def _origins(self) -> None:
+        """28h: a verdict is about something that a rule said (contract 4.3)."""
+        given = {(rule["rule_name"], rule["kind"]) for rule in self.rules}
+        for k, finding in enumerate(self.findings):
+            if (finding["rule_name"], finding["kind"]) not in given:
+                self.fail("28h", f"findings[{k}].rule_name has no rule finding")
 
     def _verdicts(self) -> None:
         """28d, P-10 and P-22: what each verdict may carry."""
@@ -726,6 +738,8 @@ class _CaseChecks:
                 self.fail("28d", f"findings[{k}].verification.reason")
             if verdict["status"] == "not_applicable" and costs != [None, None]:
                 self.fail("28d", f"findings[{k}] has costs")
+            if verdict["status"] == "verified" and None in costs:
+                self.fail("", f"findings[{k}] is verified without costs", "P-10")
         if len(self.verified) > 1:
             self.fail("28d", "two verified findings")
 
@@ -858,7 +872,11 @@ class _CaseChecks:
             self._verdict_of("function_in_where")["status"] == "verified", "it is not verified"
         )
 
+    def _shows_in_list_collapse(self) -> None:
+        self._need(not self.rules and not self.findings, "it has a finding")
+
     def _shows_honest_refusal(self) -> None:
+        self._need(not self.verified, "an index is verified")
         self._need(
             self._candidate("selective_seq_scan", "orders") == [("status", None, False)],
             "the candidate",
@@ -881,13 +899,21 @@ def _check_cases(cases: list[Any], asyncpg: str, built_at: str) -> None:
     for case, name in zip(cases, names, strict=True):
         if (where := _misfit(case, _CASE, "")) is not None:
             raise BundleError("P-28", f"28h: {name}: {where}")
-    first, optional = names[: len(MANDATORY_CASES)], names[len(MANDATORY_CASES) :]
-    if first != list(MANDATORY_CASES) or len(set(names)) < len(names):
-        raise BundleError("P-28", "28a: the mandatory cases come first, each once")
-    if optional != sorted(optional):
-        raise BundleError("P-28", "28a: the optional cases are not sorted")
+    if names not in ([*MANDATORY_CASES], [*MANDATORY_CASES, OPTIONAL_CASE]):
+        raise BundleError("P-28", "28a: the mandatory cases in order, then the optional one")
     for case in cases:
         _CaseChecks(case, asyncpg, built_at).run()
+
+
+def _unsorted(value: JsonValue, where: str) -> str | None:
+    """The first object whose keys are not in code point order (contract rule 7)."""
+    if isinstance(value, dict):
+        if list(value) != sorted(value):
+            return where or "the top level"
+        return _first(_unsorted(item, f"{where}.{key}") for key, item in value.items())
+    if isinstance(value, list):
+        return _first(_unsorted(item, f"{where}[{k}]") for k, item in enumerate(value))
+    return None
 
 
 def validate_envelope(value: JsonValue) -> None:
@@ -927,6 +953,8 @@ def validate_envelope(value: JsonValue) -> None:
     if not isinstance(payload["cases"], list):
         raise BundleError("P-35", "payload.cases")
     _check_cases(payload["cases"], envelope["engines"]["asyncpg"], envelope["built_at"])
+    if (place := _unsorted(value, "")) is not None:
+        raise BundleError("P-23", f"{place}: the keys are not sorted")
 
 
 def check_files(envelope: Mapping[str, Any], files: Mapping[str, bytes]) -> None:
