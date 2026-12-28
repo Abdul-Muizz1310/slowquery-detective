@@ -1,7 +1,7 @@
 """The imperative shell between hooks, worker and store — spec 07 §Lifecycle.
 
 ``Runtime.observe`` is the hook callback: it records the statement and, for a
-slow one, submits an EXPLAIN job. A background task flushes the recorder to
+slow read, submits an EXPLAIN job. A background task flushes the recorder to
 the store every two seconds; the read routes flush before they read. The
 retention sweep runs at startup and then at most hourly, and only after a
 flush that wrote something, so an idle service never wakes its database.
@@ -23,6 +23,7 @@ from dataclasses import replace
 from typing import Final
 
 from slowquery_detective.buffer import RingBuffer
+from slowquery_detective.core.fingerprint import is_explainable
 from slowquery_detective.explain import ExplainJob, ExplainWorker
 from slowquery_detective.hooks import Observation
 from slowquery_detective.recorder import (
@@ -71,6 +72,8 @@ class Runtime:
         self._sweep_interval_s = sweep_interval_s
         self._on_start = on_start
         self._on_stop = on_stop
+        # Slow statements that made no job: a write, a locking read, or one with no syntax tree.
+        self.refused_not_explainable = 0
         self._pending: Batch = EMPTY_BATCH
         self._flush_lock = asyncio.Lock()
         self._ready = False
@@ -86,21 +89,23 @@ class Runtime:
 
     def observe(self, obs: Observation) -> None:
         try:
-            self.recorder.observe(
-                obs.fingerprint_id, obs.canonical_sql, obs.duration_ms, obs.request_id
-            )
-            if obs.executemany or obs.duration_ms < self.recorder.threshold_ms:
+            fp = obs.fingerprint
+            self.recorder.observe(fp.id, fp.canonical_sql, obs.duration_ms, obs.request_id)
+            if obs.duration_ms < self.recorder.threshold_ms:
                 return
-            if not self.worker.accepts(obs.fingerprint_id):
+            if not is_explainable(fp):
+                self.refused_not_explainable += 1
+                return
+            if obs.executemany or not self.worker.accepts(fp.id):
                 return
             self.worker.submit(
                 ExplainJob(
-                    fingerprint_id=obs.fingerprint_id,
-                    canonical_sql=obs.canonical_sql,
+                    fingerprint_id=fp.id,
+                    canonical_sql=fp.canonical_sql,
                     statement=obs.statement,
                     parameters=obs.parameters,
                     observed_ms=obs.duration_ms,
-                    recent_call_count=self.buffer.count(obs.fingerprint_id),
+                    recent_call_count=self.buffer.count(fp.id),
                     enqueued_at=time.monotonic(),
                 )
             )

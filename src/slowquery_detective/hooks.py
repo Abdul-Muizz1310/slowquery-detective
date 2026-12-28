@@ -2,7 +2,7 @@
 
 Attaches ``before_cursor_execute`` / ``after_cursor_execute`` / ``handle_error``
 to a SQLAlchemy ``Engine`` (or ``AsyncEngine.sync_engine``), records
-``(fingerprint_id, duration_ms)`` into a :class:`RingBuffer`, and hands an
+``(fingerprint id, duration_ms)`` into a :class:`RingBuffer`, and hands an
 :class:`Observation` to an optional callback. All hook exceptions are caught
 and logged — a crash inside the hook must never poison the host request.
 
@@ -24,6 +24,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import event
 
 from slowquery_detective.buffer import RingBuffer
+from slowquery_detective.core.fingerprint import Fingerprint
 from slowquery_detective.core.fingerprint import fingerprint as _fingerprint
 from slowquery_detective.tagging import current_request_id
 
@@ -46,8 +47,7 @@ class Observation(NamedTuple):
     about a microsecond more.
     """
 
-    fingerprint_id: str
-    canonical_sql: str
+    fingerprint: Fingerprint
     duration_ms: float
     statement: str
     parameters: Any
@@ -124,12 +124,13 @@ def attach(
             return  # the worker's own EXPLAIN, never a user query
         duration_ms = (time.perf_counter() - start) * 1000.0
         try:
-            fp_id, canonical_sql = _fingerprint(statement)
-        except Exception:
-            _LOG.debug("slowquery.hooks.fingerprint_skipped", exc_info=True)
+            fp = _fingerprint(statement)
+        except Exception as exc:
+            # The class only: a parser message can quote the statement.
+            _LOG.debug("slowquery.hooks.fingerprint_skipped error=%s", type(exc).__name__)
             return
         try:
-            buffer.record(fp_id, duration_ms)
+            buffer.record(fp.id, duration_ms)
         except Exception:
             _LOG.error("slowquery.hooks.record_failed", exc_info=True)
             return
@@ -138,8 +139,7 @@ def attach(
         try:
             on_record(
                 Observation(
-                    fingerprint_id=fp_id,
-                    canonical_sql=canonical_sql,
+                    fingerprint=fp,
                     duration_ms=duration_ms,
                     statement=statement,
                     parameters=parameters,

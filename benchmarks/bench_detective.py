@@ -16,7 +16,7 @@ Run with::
 Two methodology notes, both of which exist because a published number silently
 went stale once already (see ``benchmarks/report.md``):
 
-*Fingerprint is memoized.* ``fingerprint()`` caches on ``(sql, dialect)`` via a
+*Fingerprint is memoized.* ``fingerprint()`` caches on the statement text via a
 bounded LRU. Because this harness re-times a fixed set of SQL strings, timing
 ``fingerprint()`` directly measures a **dict lookup**, not a parse. So each
 query shape is measured twice: ``(cold)`` calls the uncached core so the sqlglot
@@ -51,7 +51,7 @@ from typing import NamedTuple
 from sqlalchemy import create_engine
 
 from slowquery_detective.buffer import RingBuffer
-from slowquery_detective.core.fingerprint import _fingerprint_cached, fingerprint
+from slowquery_detective.core.fingerprint import fingerprint, fingerprint_uncached
 from slowquery_detective.core.rules.base import run_rules
 from slowquery_detective.explain import ExplainWorker
 from slowquery_detective.hooks import attach
@@ -59,13 +59,6 @@ from slowquery_detective.recorder import Recorder
 from slowquery_detective.runtime import Runtime
 from slowquery_detective.store import InMemoryStoreWriter
 from slowquery_detective.tagging import _REQUEST_ID
-
-# The uncached core of ``fingerprint()``. Reaching for the LRU wrapper's
-# ``__wrapped__`` is deliberate: it is the only way to time the real parse
-# without either paying ``cache_clear()`` inside the timed loop or fabricating
-# new SQL strings (which would measure string building too). It computes exactly
-# what ``fingerprint()`` computes, minus the two input guards.
-_fingerprint_uncached = _fingerprint_cached.__wrapped__
 
 QUERIES = {
     "simple_select": "SELECT * FROM orders WHERE user_id = 42 LIMIT 20",
@@ -195,7 +188,7 @@ def build_cases() -> list[BenchCase]:
         cases.append(
             BenchCase(
                 name=f"fingerprint:{label} (cold)",
-                fn=lambda sql=sql: _fingerprint_uncached(sql, "postgres"),  # type: ignore[misc]
+                fn=lambda sql=sql: fingerprint_uncached(sql),  # type: ignore[misc]
                 iterations=_COLD_ITERATIONS,
                 batch=_COLD_BATCH,
             )

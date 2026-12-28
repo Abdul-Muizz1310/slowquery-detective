@@ -18,10 +18,10 @@ Enumerated cases:
 1. Every case has a unique name and a positive iteration count.
 2. ``build_cases()`` reports both a cold (uncached) and a cached fingerprint
    path, so the memoization win is visible instead of hiding the real cost.
-3. The cold fingerprint case does not touch the LRU cache at all (neither hit
-   nor miss), i.e. it measures a real sqlglot parse every call.
-4. The cached fingerprint case does register LRU hits, i.e. it measures the
-   memoized path it claims to measure.
+3. The cold fingerprint case neither reads nor fills a cache, i.e. it measures
+   a real sqlglot parse every call.
+4. The cached fingerprint case never reaches the tokenizer, i.e. it measures
+   the memoized path it claims to measure.
 5. The percentiles case measures a full 1024-sample window, never ``None``.
 6. The percentiles case is independent of how long the rest of the benchmark
    took: it still measures a full window when the wall clock has advanced far
@@ -50,7 +50,9 @@ from typing import Any
 import pytest
 
 from slowquery_detective.buffer import Percentiles
-from slowquery_detective.core.fingerprint import _fingerprint_cached, fingerprint
+from slowquery_detective.core.fingerprint import fingerprint
+
+fp_module = importlib.import_module("slowquery_detective.core.fingerprint")
 
 _BENCH_PATH = Path(__file__).resolve().parents[2] / "benchmarks" / "bench_detective.py"
 
@@ -115,16 +117,29 @@ def test_02_reports_both_cold_and_cached_fingerprint_paths(bench: ModuleType) ->
 # ---------------------------------------------------------------------------
 
 
-def test_03_cold_fingerprint_case_never_touches_the_lru_cache(bench: ModuleType) -> None:
+@pytest.fixture()
+def tokenized(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every statement the tokenizer reads: a cache hit reads none."""
+    seen: list[str] = []
+    real = fp_module.normalize
+
+    def _spy(sql: str) -> object:
+        seen.append(sql)
+        return real(sql)
+
+    monkeypatch.setattr(fp_module, "normalize", _spy)
+    return seen
+
+
+def test_03_cold_fingerprint_case_never_touches_the_caches(
+    bench: ModuleType, tokenized: list[str]
+) -> None:
     case = _case(bench, "fingerprint:simple_select (cold)")
-    # Prime the cache so a memoized call would be a *hit*, not a miss.
-    case.fn()
-    before = _fingerprint_cached.cache_info()
+    fp_module.clear_caches()
     for _ in range(5):
         case.fn()
-    after = _fingerprint_cached.cache_info()
-    assert after.hits == before.hits, "cold benchmark is being served by the LRU cache"
-    assert after.misses == before.misses, "cold benchmark is populating the LRU cache"
+    assert len(tokenized) == 5, "cold benchmark is being served by a cache"
+    assert len(fp_module.FRONT_CACHE) == 0, "cold benchmark is populating a cache"
 
 
 def test_03b_cold_fingerprint_case_returns_the_same_result_as_the_public_api(
@@ -141,15 +156,15 @@ def test_03b_cold_fingerprint_case_returns_the_same_result_as_the_public_api(
 # ---------------------------------------------------------------------------
 
 
-def test_04_cached_fingerprint_case_registers_lru_hits(bench: ModuleType) -> None:
+def test_04_cached_fingerprint_case_is_served_by_the_front_cache(
+    bench: ModuleType, tokenized: list[str]
+) -> None:
     case = _case(bench, "fingerprint:simple_select (cached)")
     case.fn()  # ensure the entry exists
-    before = _fingerprint_cached.cache_info()
+    tokenized.clear()
     for _ in range(5):
         case.fn()
-    after = _fingerprint_cached.cache_info()
-    assert after.hits == before.hits + 5
-    assert after.misses == before.misses
+    assert tokenized == []
 
 
 # ---------------------------------------------------------------------------
