@@ -247,7 +247,7 @@ async def test_25_detail_shape(engine: AsyncEngine) -> None:
     app = _app(engine, threshold_ms=10)
     async with _client(app) as c:
         _observe(app, 50.0, "R1")
-        store = app.state.slowquery_store
+        store = app.state.slowquery.store
         await store.upsert_plan(
             "paper-trail", FP, {"Plan": {"Node Type": "Seq Scan"}}, 3.0, datetime.now(UTC)
         )

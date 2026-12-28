@@ -8,10 +8,10 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr, ValidationError
-from slowquery_detective.settings import SlowquerySettings, load_settings, unknown_variables
 
 from slowquery_detective.explain import ExplainOptions
 from slowquery_detective.llm_explainer import LlmConfig
+from slowquery_detective.settings import SlowquerySettings, load_settings, unknown_variables
 
 ROOT = Path(__file__).resolve().parents[2]
 ROW = re.compile(

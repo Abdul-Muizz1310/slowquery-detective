@@ -34,6 +34,7 @@ from slowquery_detective.core.schemas import SuggestionV1
 from slowquery_detective.core.verdict import VerifySettings
 from slowquery_detective.explain import ExplainJob, ExplainOptions, ExplainWorker
 from slowquery_detective.recorder import Batch
+from slowquery_detective.settings import SlowquerySettings
 from slowquery_detective.store import InMemoryStoreWriter
 from slowquery_detective.testing import _fingerprint
 from slowquery_detective.verify import verify_suggestions
@@ -406,9 +407,10 @@ async def test_HY_19_an_autocommit_engine_gets_the_envelope_too(
         catalog=catalog,
         origin="plan",
         confirmed_at=NOW,
+        settings=SlowquerySettings(explain_statement_timeout_ms=3_000, explain_lock_timeout_ms=70),
     )
     assert found.verification.status == "verified"
-    assert seen == [("on", "2s", "500ms")] * 2
+    assert seen == [("on", "3s", "70ms")] * 2
     async with host.connect() as conn:  # the engine's own setting is back
         assert (
             await conn.execute(text("SELECT current_setting('transaction_read_only')"))

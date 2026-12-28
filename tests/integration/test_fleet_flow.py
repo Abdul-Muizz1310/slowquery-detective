@@ -339,13 +339,14 @@ async def test_52_restart_keeps_data_and_tolerates_existing_schema(
     async with running(first) as c:
         await c.get("/work", headers={"X-Request-Id": "R-52"})
         assert len(await by_request(c, "R-52")) == 2
-    hooks_mod.detach(engine)
 
-    second = build_app(engine, pg)
+    after_restart = create_async_engine(asyncpg_url(pg))  # an engine reports to one app only
+    second = build_app(after_restart, pg)
     async with running(second) as c:
         rows = await by_request(c, "R-52")
         await c.get("/work", headers={"X-Request-Id": "R-52"})
         again = await by_request(c, "R-52")
+    await after_restart.dispose()
     assert len(rows) == 2
     assert calls(again)["select count(*) from fleet_orders where user_id = ?"] == 4
 

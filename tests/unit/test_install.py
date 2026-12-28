@@ -5,6 +5,7 @@ Cases API-07 to API-10, API-12, API-20, API-21, API-24 and API-31.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -312,6 +313,35 @@ def test_the_settings_reach_the_runtime(engine: AsyncEngine) -> None:
     assert runtime._rules == ()  # explain_enabled=False runs no rules at all
 
 
+async def test_EX_08_EX_14_the_variables_of_explain(
+    engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SLOWQUERY_EXPLAIN_URL", "mysql://u:zqpass@h/db")
+    with pytest.raises(ValueError, match="SLOWQUERY_EXPLAIN_URL.*'mysql'") as caught:
+        install(FastAPI(), engine, service="x")
+    assert "zqpass" not in str(caught.value)
+    monkeypatch.setenv("SLOWQUERY_EXPLAIN_URL", "postgres://u:p@replica/db")
+    monkeypatch.setenv("SLOWQUERY_EXPLAIN_ENABLED", "false")
+    app = FastAPI()
+    detective = install(app, engine, service="x")
+    assert (await detective.status()).explain.state == "disabled_setting"
+    assert detective._runtime is not None
+    detective._runtime.observe(
+        Observation(fingerprint("SELECT 1"), 900.0, "SELECT 1", (), False, None)
+    )
+    assert (await detective.status()).explain.queue_depth == 0
+
+    monkeypatch.setenv("SLOWQUERY_EXPLAIN_ENABLED", "true")
+    other = create_async_engine(UNREACHABLE)
+    runtime = install(FastAPI(), other, service="y")._runtime
+    assert runtime is not None
+    await runtime.worker.open()
+    explain_engine = runtime.worker.explain_engine
+    assert explain_engine is not None and explain_engine.url.host == "replica"
+    await runtime.worker.close()
+    hooks_mod.detach(other)
+
+
 # ---------------------------------------------------------------------------
 # The kill switch (API-10) and status (API-24)
 # ---------------------------------------------------------------------------
@@ -330,7 +360,6 @@ async def test_API_10_the_kill_switch(
 ) -> None:
     monkeypatch.setenv("SLOWQUERY_ENABLED", "false")
     app = FastAPI()
-    lifespan = app.router.lifespan_context
     with caplog.at_level(logging.INFO):
         detective = install(
             app, engine, service="off", authorize=_allow, store_url="postgres://u:p@127.0.0.1:1/db"
@@ -339,10 +368,11 @@ async def test_API_10_the_kill_switch(
     assert app.state.slowquery is detective and app.state.slowquery_installed is True
     assert not hooks_mod.is_attached(engine)
     assert app.user_middleware == []
-    assert app.router.lifespan_context is lifespan
     assert caplog.records == []
     await detective.flush()
     async with _client(app) as c:
+        tasks = {task.get_name() for task in asyncio.all_tasks()}
+        assert not tasks & {"slowquery-flush", "ExplainWorker"}  # the lifespan is the host's own
         status = await c.get("/_slowquery/v1/status")
         assert status.status_code == 200
         body = status.json()
@@ -512,7 +542,7 @@ async def test_API_20_a_custom_rule_fires_and_a_broken_one_is_counted(
     page = await detective.store.list_queries("one", ListQuery())
     assert [[s.rule_name for s in row.suggestions] for row in page.items] == [["my_rule"]] * 2
     status = await detective.status()
-    assert status.rules.names == [*(r.name for r in default_rules()), "my_rule", "broken_rule"]
+    assert status.rules.names == (*(r.name for r in default_rules()), "my_rule", "broken_rule")
     assert status.rules.failures == 2
     failures = [r for r in caplog.records if r.getMessage() == "slowquery_detective.rules.failure"]
     assert [(r.rule_name, r.error) for r in failures] == [("broken_rule", "RuntimeError")]  # type: ignore[attr-defined]
