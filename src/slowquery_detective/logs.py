@@ -107,6 +107,10 @@ class OutageLog:
             exc if first else False,
         )
 
+    @property
+    def active(self) -> bool:
+        return self._failures > 0
+
     def recovered(self) -> None:
         failures, self._failures = self._failures, 0
         if failures:

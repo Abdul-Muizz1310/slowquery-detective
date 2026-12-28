@@ -230,7 +230,9 @@ class RequestIdMiddleware:
         try:
             request_id = None if self._excluded(scope) else _header_request_id(scope)
         except Exception as exc:  # the request goes on, untagged; the header is not logged
-            self._log.error("slowquery.tagging.failed", extra={"error": type(exc).__name__})
+            self._log.error(
+                "slowquery_detective.tagging.failed", extra={"error": type(exc).__name__}
+            )
             return None
         if request_id is None:
             return None

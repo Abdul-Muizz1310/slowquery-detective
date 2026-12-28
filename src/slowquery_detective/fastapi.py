@@ -28,11 +28,11 @@ from __future__ import annotations
 
 import inspect
 import logging
-import math
-import os
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+import weakref
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
 from typing import Annotated, Any, Final, TypeVar
 
 import httpx
@@ -45,27 +45,30 @@ from starlette.types import Scope
 import slowquery_detective.hooks as hooks
 from slowquery_detective.buffer import RingBuffer
 from slowquery_detective.core import default_rules
-from slowquery_detective.core.rules.base import Suggestion
+from slowquery_detective.core.rules.base import Rule, Suggestion
 from slowquery_detective.core.schemas import (
     QueryDetail,
     QueryRow,
+    StatusV1,
     legacy_detail,
     legacy_request_row,
     legacy_row,
 )
-from slowquery_detective.explain import ExplainerCallable, ExplainWorker
+from slowquery_detective.detective import Detective
+from slowquery_detective.explain import ExplainerCallable, ExplainOptions, ExplainWorker
 from slowquery_detective.llm_explainer import LlmConfig
 from slowquery_detective.llm_explainer import explain as llm_explain
 from slowquery_detective.logs import RateLimitedLog
 from slowquery_detective.pg_store import PostgresStoreWriter
 from slowquery_detective.recorder import Recorder
 from slowquery_detective.runtime import Runtime, StoreUnavailableError
+from slowquery_detective.settings import SlowquerySettings, effective_settings, unknown_variables
 from slowquery_detective.store import InMemoryStoreWriter, ListQuery, StoreWriter
 from slowquery_detective.tagging import REQUEST_ID_PATTERN, RequestIdMiddleware
 
 _LOG = logging.getLogger("slowquery_detective.fastapi")
 
-Authorize = Callable[[Request], Awaitable[bool]]
+Authorize = Callable[[Request], bool | Awaitable[bool]]
 TrustRequest = Callable[[Request], bool]
 """Synchronous: it runs inside the SQLAlchemy listener, which cannot await."""
 _T = TypeVar("_T")
@@ -74,8 +77,8 @@ _FINGERPRINT_ID: Final = re.compile(r"[0-9a-f]{16}")
 MAX_REQUEST_STATEMENTS: Final = 500
 
 
-def build_router(runtime: Runtime, authorize: Authorize | None) -> APIRouter:
-    """The two read routes for one installed runtime."""
+def build_router(detective: Detective, authorize: Authorize | None) -> APIRouter:
+    """The routes of one install. Every one of them asks ``authorize`` first."""
 
     async def _authorized(request: Request) -> None:
         if authorize is None:
@@ -88,10 +91,20 @@ def build_router(runtime: Runtime, authorize: Authorize | None) -> APIRouter:
             raise
         except Exception as exc:
             # Class only: a verifier's message may quote the credential.
-            _LOG.warning("slowquery.router.authorize_failed", extra={"error": type(exc).__name__})
+            _LOG.warning(
+                "slowquery_detective.router.authorize_failed", extra={"error": type(exc).__name__}
+            )
             raise HTTPException(status_code=403, detail="forbidden") from None
         if verdict is not True:
             raise HTTPException(status_code=403, detail="forbidden")
+
+    async def _enabled() -> None:
+        if not detective.enabled:
+            raise HTTPException(status_code=503, detail="disabled")
+
+    def _runtime() -> Runtime:
+        assert detective._runtime is not None  # _enabled ran
+        return detective._runtime
 
     async def _answer(read: Awaitable[_T]) -> _T:
         try:
@@ -101,12 +114,19 @@ def build_router(runtime: Runtime, authorize: Authorize | None) -> APIRouter:
 
     router = APIRouter(dependencies=[Depends(_authorized)], include_in_schema=False)
 
-    @router.get("/queries", response_model=list[QueryRow])
+    @router.get("/v1/status", response_model=StatusV1)
+    async def status() -> StatusV1:
+        return await detective.status()
+
+    reads = [Depends(_enabled)]
+
+    @router.get("/queries", response_model=list[QueryRow], dependencies=reads)
     async def list_queries(
         request_id: Annotated[str | None, Query(pattern=REQUEST_ID_PATTERN)] = None,
         since: Annotated[AwareDatetime | None, Query()] = None,
         limit: Annotated[int, Query(ge=1, le=500)] = 50,
     ) -> list[QueryRow]:
+        runtime = _runtime()
         service = runtime.service
         if request_id is None:
             query = ListQuery(since=since, limit=limit)
@@ -118,8 +138,9 @@ def build_router(runtime: Runtime, authorize: Authorize | None) -> APIRouter:
         ]
         return sorted(rows, key=lambda row: (-row.total_ms, row.id))[:limit]
 
-    @router.get("/queries/{fingerprint_id}", response_model=QueryDetail)
+    @router.get("/queries/{fingerprint_id}", response_model=QueryDetail, dependencies=reads)
     async def query_detail(fingerprint_id: str) -> QueryDetail:
+        runtime = _runtime()
         if _FINGERPRINT_ID.fullmatch(fingerprint_id) is None:
             raise HTTPException(status_code=404, detail="not found")
         detail = await _answer(runtime.read(lambda s: s.get_query(runtime.service, fingerprint_id)))
@@ -130,9 +151,9 @@ def build_router(runtime: Runtime, authorize: Authorize | None) -> APIRouter:
     return router
 
 
-_INSTALLED_ATTR: Final = "slowquery_installed"
+_CLAIM_ATTR: Final = "_slowquery_claim"
+_RULE_NAME_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,47}")
 _SERVICE_RE: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
-_MOUNT_RE: Final = re.compile(r"(/[A-Za-z0-9._~-]+)+")
 
 
 def _trust(hook: TrustRequest) -> Callable[[Scope], bool]:
@@ -157,34 +178,49 @@ def _trust(hook: TrustRequest) -> Callable[[Scope], bool]:
     return trusts
 
 
-def _trusts_all_request_ids() -> bool:
-    return os.environ.get("SLOWQUERY_TRUST_ALL_REQUEST_IDS", "").lower() in ("1", "true")
-
-
-def _require_int(name: str, value: object) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
+def _require_int(name: str, value: object) -> None:
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
         raise TypeError(f"{name} must be an int")
-    if value <= 0:
-        raise ValueError(f"{name} must be > 0")
-    return value
 
 
-def _validate(
+def _checked_rules(rules: object) -> tuple[Rule, ...]:
+    if isinstance(rules, str | bytes) or not isinstance(rules, Sequence):
+        raise TypeError("rules must be a sequence of rules")
+    names = []
+    for rule in rules:
+        name = getattr(rule, "name", None)
+        if (
+            not isinstance(name, str)
+            or _RULE_NAME_RE.fullmatch(name) is None
+            or not callable(getattr(rule, "apply", None))
+        ):
+            raise TypeError(
+                "each rule needs a name matching [a-z][a-z0-9_]{0,47} and an apply(ctx) method"
+            )
+        names.append(name)
+    if len(set(names)) < len(names):
+        raise ValueError("two rules have one name")
+    return tuple(rules)
+
+
+def _check_types(
     app: object,
     engine: object,
     *,
     service: object,
     threshold_ms: object,
     sample_rate: object,
-    store_url: str | None,
-    store: StoreWriter | None,
+    store_url: object,
+    store: object,
     authorize: object,
-    mount_path: object,
     retention_s: object,
-    enable_llm: bool,
-    llm_config: LlmConfig | None,
     trust_request: object,
+    settings: object,
 ) -> None:
+    """What the types of ``install()`` promise, for a host that does not check them.
+
+    The bounds are those of :class:`SlowquerySettings`.
+    """
     if app is None:
         raise ValueError("app must not be None")
     if not isinstance(app, FastAPI):
@@ -197,23 +233,14 @@ def _validate(
         raise ValueError("service must match [a-z0-9][a-z0-9_-]{0,63}")
     _require_int("threshold_ms", threshold_ms)
     _require_int("retention_s", retention_s)
-    if (
-        isinstance(sample_rate, bool)
-        or not isinstance(sample_rate, int | float)
-        or not math.isfinite(sample_rate)
-        or not 0.0 <= sample_rate <= 1.0
-    ):
+    if isinstance(sample_rate, bool) or not isinstance(sample_rate, int | float | None):
         raise ValueError("sample_rate must be in [0.0, 1.0]")
     if store_url is not None and store is not None:
         raise ValueError("pass store_url or store, not both")
     if store is not None and not isinstance(store, StoreWriter):
         raise TypeError("store must be a StoreWriter")
-    if not isinstance(mount_path, str) or _MOUNT_RE.fullmatch(mount_path) is None:
-        raise ValueError("mount_path must look like /_slowquery (leading /, no trailing /)")
     if authorize is not None and not callable(authorize):
-        raise TypeError("authorize must be an async callable taking the Request, or None")
-    if enable_llm and llm_config is None:
-        raise ValueError("enable_llm=True requires llm_config")
+        raise TypeError("authorize must be a callable taking the Request, or None")
     if trust_request is not None:
         if not callable(trust_request):
             raise TypeError("trust_request must be a function taking the Request, or None")
@@ -221,10 +248,29 @@ def _validate(
             type(trust_request).__call__
         ):
             raise TypeError("trust_request must not be async: the SQLAlchemy hook cannot await it")
-        if _trusts_all_request_ids():
-            raise ValueError(
-                "trust_request contradicts SLOWQUERY_TRUST_ALL_REQUEST_IDS: set one of them"
-            )
+    if settings is not None and not isinstance(settings, SlowquerySettings):
+        raise TypeError("settings must be a SlowquerySettings")
+
+
+@dataclass(frozen=True, slots=True)
+class _Claim:
+    """The app an engine reports to. It lasts as long as the engine."""
+
+    app: weakref.ref[FastAPI]
+    service: str
+
+
+def _claim(engine: AsyncEngine, app: FastAPI, service: str) -> None:
+    """One engine, one app: a second app's statements would be stored under the first's service."""
+    target = engine.sync_engine
+    claim: _Claim | None = getattr(target, _CLAIM_ATTR, None)
+    if claim is None:
+        setattr(target, _CLAIM_ATTR, _Claim(weakref.ref(app), service))
+    elif claim.app() is not app:
+        raise ValueError(
+            f"engine already belongs to the app installed as service {claim.service!r}; "
+            "give each app an engine of its own"
+        )
 
 
 class _LlmClient:
@@ -295,30 +341,39 @@ def install(
     engine: AsyncEngine,
     *,
     service: str,
-    threshold_ms: int = 100,
-    sample_rate: float = 1.0,
+    threshold_ms: int | None = None,
+    sample_rate: float | None = None,
     store_url: str | None = None,
     store: StoreWriter | None = None,
     authorize: Authorize | None = None,
-    mount_path: str = "/_slowquery",
-    retention_s: int = 604_800,
-    enable_llm: bool = False,
+    mount_path: str | None = None,
+    retention_s: int | None = None,
+    enable_llm: bool | None = None,
     llm_config: LlmConfig | None = None,
     trust_request: TrustRequest | None = None,
-) -> None:
+    rules: Sequence[Rule] | None = None,
+    settings: SlowquerySettings | None = None,
+) -> Detective:
     """Attach slowquery-detective to a FastAPI app and its async engine.
 
-    Fleet integration::
+    ::
 
         from slowquery_detective import install
         install(app, engine, service="paper-trail",
                 store_url=settings.database_url, authorize=verify_platform_token,
                 trust_request=lambda request: request.state.principal == "bastion")
 
-    Without ``trust_request`` an ``X-Request-Id`` header counts only after
+    An argument left out comes from ``settings``, else from its ``SLOWQUERY_*``
+    variable, else from the default. Without ``authorize`` every route answers
+    403. Without ``trust_request`` an ``X-Request-Id`` header counts only after
     :func:`~slowquery_detective.trust_current_request`.
+
+    Raises:
+        TypeError, ValueError: an argument or a variable is invalid, or the
+            engine belongs to another app. The app is unchanged then.
+        RuntimeError: the app has served a request already.
     """
-    _validate(
+    _check_types(
         app,
         engine,
         service=service,
@@ -327,35 +382,96 @@ def install(
         store_url=store_url,
         store=store,
         authorize=authorize,
-        mount_path=mount_path,
         retention_s=retention_s,
-        enable_llm=enable_llm,
-        llm_config=llm_config,
         trust_request=trust_request,
+        settings=settings,
     )
-    if getattr(app.state, _INSTALLED_ATTR, False):
-        _LOG.warning("slowquery.middleware.already_installed")
-        return
+    chosen_rules = default_rules() if rules is None else _checked_rules(rules)
+    effective = effective_settings(
+        settings,
+        {
+            "threshold_ms": threshold_ms,
+            "sample_rate": sample_rate,
+            "store_url": store_url,
+            "mount_path": mount_path,
+            "retention_s": retention_s,
+            "llm_enabled": enable_llm,
+        },
+    )
+    if trust_request is not None and effective.trust_all_request_ids:
+        raise ValueError("trust_request contradicts trust_all_request_ids: set one of them")
+    if effective.llm_enabled and llm_config is None:
+        raise ValueError("the LLM fallback needs an llm_config")
+    installed: Detective | None = getattr(app.state, "slowquery", None)
+    if installed is not None:
+        _LOG.warning("slowquery_detective.install.already_installed")
+        return installed
     if app.middleware_stack is not None:
         raise RuntimeError("install() must run before the app serves its first request")
+    _claim(engine, app, service)
 
+    if unknown := unknown_variables(LlmConfig):
+        _LOG.warning("slowquery_detective.settings.unknown_variables", extra={"names": unknown})
+    runtime = (
+        _wire(app, engine, service, effective, store, chosen_rules, llm_config, trust_request)
+        if effective.enabled
+        else None
+    )
+    detective = Detective(
+        service=service,
+        settings=effective,
+        trust="hook"
+        if trust_request is not None
+        else "all"
+        if effective.trust_all_request_ids
+        else "manual",
+        runtime=runtime,
+    )
+    app.include_router(build_router(detective, authorize), prefix=effective.mount_path)
+    app.state.slowquery = detective
+    app.state.slowquery_installed = True
+    return detective
+
+
+def _wire(
+    app: FastAPI,
+    engine: AsyncEngine,
+    service: str,
+    settings: SlowquerySettings,
+    store: StoreWriter | None,
+    rules: tuple[Rule, ...],
+    llm_config: LlmConfig | None,
+    trust_request: TrustRequest | None,
+) -> Runtime:
+    """Everything that works while the app runs: hooks, tagger, store, worker and lifespan."""
     chosen: StoreWriter
     if store is not None:
         chosen = store
-    elif store_url is not None:
-        chosen = PostgresStoreWriter(store_url)
+    elif settings.store_url is not None:
+        chosen = PostgresStoreWriter(settings.store_url.get_secret_value())
     else:
         chosen = InMemoryStoreWriter()
 
     buffer = RingBuffer()
-    explainer, llm_client = _llm(enable_llm, llm_config)
-    rules = default_rules()
-    worker = ExplainWorker(engine, chosen, rules, explainer, service=service)
+    explainer, llm_client = _llm(settings.llm_enabled, llm_config)
+    worker = ExplainWorker(
+        engine,
+        chosen,
+        rules,
+        explainer,
+        service=service,
+        options=ExplainOptions.of(settings),
+        rule_settings=settings.rule_settings(),
+        verify_settings=settings.verify_settings(),
+    )
+
+    def _attach() -> None:
+        hooks.attach(engine, buffer, sample_rate=settings.sample_rate, on_record=runtime.observe)
 
     def _on_start() -> None:
         # A lifespan that ran before detached the hooks and closed the client.
         if not hooks.is_attached(engine):
-            hooks.attach(engine, buffer, sample_rate=float(sample_rate), on_record=runtime.observe)
+            _attach()
         if llm_client is not None:
             llm_client.open()
 
@@ -368,17 +484,20 @@ def install(
     runtime = Runtime(
         service=service,
         store=chosen,
-        recorder=Recorder(threshold_ms=threshold_ms),
+        recorder=Recorder(
+            threshold_ms=settings.threshold_ms, max_request_ids=settings.max_request_ids_per_flush
+        ),
         buffer=buffer,
         worker=worker,
-        retention_s=retention_s,
-        rules=rules,
+        retention_s=settings.retention_s,
+        rules=rules if settings.explain_enabled else (),
+        rule_settings=settings.rule_settings(),
+        flush_interval_s=settings.flush_interval_s,
         on_start=_on_start,
         on_stop=_on_stop,
     )
 
-    trust_all = _trusts_all_request_ids()
-    if trust_request is None and not trust_all:
+    if trust_request is None and not settings.trust_all_request_ids:
         _LOG.info(
             "slowquery_detective.install.request_ids_untrusted",
             extra={
@@ -388,16 +507,10 @@ def install(
         )
     app.add_middleware(
         RequestIdMiddleware,
-        exclude_prefix=mount_path,
+        exclude_prefix=settings.mount_path,
         trust=None if trust_request is None else _trust(trust_request),
-        trust_all=trust_all,
+        trust_all=settings.trust_all_request_ids,
     )
-    app.include_router(build_router(runtime, authorize), prefix=mount_path)
     _wrap_lifespan(app, runtime)
-    hooks.attach(engine, buffer, sample_rate=float(sample_rate), on_record=runtime.observe)
-
-    app.state.slowquery_runtime = runtime
-    app.state.slowquery_store = chosen
-    app.state.slowquery_worker = worker
-    app.state.slowquery_buffer = buffer
-    setattr(app.state, _INSTALLED_ATTR, True)
+    _attach()
+    return runtime

@@ -118,7 +118,7 @@ async def explain(
     if not config.enabled:
         return None
     if config.api_key is None:
-        _LOG.warning("slowquery.llm.missing_key")
+        _LOG.warning("slowquery_detective.llm.missing_key")
         return None
 
     current = _now_value(now)
@@ -165,7 +165,7 @@ async def _cascade(
         for model in models:
             remaining = deadline - (_time.monotonic() - start)
             if remaining <= 0:
-                _LOG.warning("slowquery.llm.cascade_deadline_exceeded")
+                _LOG.warning("slowquery_detective.llm.cascade_deadline_exceeded")
                 return None
             timeout = min(config.per_model_timeout_seconds, remaining)
             outcome = await _call_model(
@@ -178,7 +178,7 @@ async def _cascade(
         if own_client:
             await client.aclose()
 
-    _LOG.warning("slowquery.llm.cascade_exhausted")
+    _LOG.warning("slowquery_detective.llm.cascade_exhausted")
     return None
 
 
@@ -220,14 +220,14 @@ async def _call_model(
     try:
         response = await client.post(url, headers=headers, json=body, timeout=timeout)
     except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError):
-        _LOG.debug("slowquery.llm.network_failure", extra={"model": model})
+        _LOG.debug("slowquery_detective.llm.network_failure", extra={"model": model})
         return _CallOutcome(retry=True, suggestion=None)
     except httpx.HTTPError:
-        _LOG.debug("slowquery.llm.http_error", extra={"model": model})
+        _LOG.debug("slowquery_detective.llm.http_error", extra={"model": model})
         return _CallOutcome(retry=True, suggestion=None)
 
     if response.status_code == 401:
-        _LOG.error("slowquery.llm.auth_failure")
+        _LOG.error("slowquery_detective.llm.auth_failure")
         return _CallOutcome(retry=False, suggestion=None)
     if response.status_code != 200:
         # Any other non-2xx (429, 5xx, and — audit REL-1 — a non-401 4xx such
@@ -235,7 +235,7 @@ async def _call_model(
         # response_format:json_object) is retriable within the cascade so the
         # next model gets a chance. Log the status per model for diagnosis.
         _LOG.debug(
-            "slowquery.llm.http_status",
+            "slowquery_detective.llm.http_status",
             extra={"model": model, "status": response.status_code},
         )
         return _CallOutcome(retry=True, suggestion=None)
@@ -244,7 +244,7 @@ async def _call_model(
         payload = response.json()
         content_raw = payload["choices"][0]["message"]["content"]
     except (KeyError, IndexError, json.JSONDecodeError, TypeError):
-        _LOG.warning("slowquery.llm.invalid_json")
+        _LOG.warning("slowquery_detective.llm.invalid_json")
         return _CallOutcome(retry=False, suggestion=None)
 
     return _CallOutcome(
@@ -258,13 +258,13 @@ def _parse_suggestion(content_raw: str, config: LlmConfig) -> Suggestion | None:
     try:
         parsed_json = json.loads(content_raw)
     except (json.JSONDecodeError, TypeError):
-        _LOG.warning("slowquery.llm.invalid_json")
+        _LOG.warning("slowquery_detective.llm.invalid_json")
         return None
 
     try:
         parsed = _LlmResponse.model_validate(parsed_json)
     except Exception:
-        _LOG.warning("slowquery.llm.invalid_json")
+        _LOG.warning("slowquery_detective.llm.invalid_json")
         return None
 
     if parsed.confidence < config.min_confidence:
@@ -282,7 +282,7 @@ def _parse_suggestion(content_raw: str, config: LlmConfig) -> Suggestion | None:
         try:
             index = read_create_index(parsed.suggestion, default_schema="public")
         except DdlCheckError:
-            _LOG.debug("slowquery.llm.index_rejected")
+            _LOG.debug("slowquery_detective.llm.index_rejected")
             return None
     return Suggestion(
         kind=kind,

@@ -163,6 +163,90 @@ class RequestTotalsV1(BaseModel):
     total_ms: float
 
 
+StoreKind = Literal["memory", "postgres", "custom"]
+StoreState = Literal["starting", "ready", "unavailable", "backoff", "schema_too_new", "disabled"]
+TrustSource = Literal["hook", "manual", "all"]
+
+
+class StoreStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    kind: StoreKind
+    state: StoreState
+    schema_version: int | None
+    retention_s: int
+    last_flush_at: AwareDatetime | None  # the last write that reached the store
+    last_sweep_at: AwareDatetime | None
+
+
+class ExplainStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    state: Literal["enabled", "disabled_setting", "disabled_not_postgres", "disabled"]
+    hypopg: Literal["available", "missing", "unknown", "disabled"]
+    hypopg_version: str | None
+    queue_depth: int
+    processed: int
+    dropped: int
+    outcomes: dict[str, int]
+
+
+class RecorderStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    dropped_observations: int
+    pending_fingerprints: int
+
+
+class RequestIdsStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    trust: TrustSource
+    untrusted_statements: int
+    dropped_request_ids: int
+
+
+class RulesStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    names: tuple[str, ...]
+    failures: int
+
+
+class LlmStatusV1(BaseModel):
+    model_config = _FROZEN
+
+    state: Literal["disabled", "enabled"]
+    calls_this_hour: int
+    calls_per_hour: int | None
+
+
+class ThresholdsV1(BaseModel):
+    model_config = _FROZEN
+
+    threshold_ms: int
+    n_plus_one_min_calls: int
+
+
+class StatusV1(BaseModel):
+    """The library's health. Counters run from process start."""
+
+    model_config = _FROZEN
+
+    api_version: Literal["1"] = "1"
+    library_version: str
+    fingerprint_scheme: int
+    service: str
+    enabled: bool
+    store: StoreStatusV1
+    explain: ExplainStatusV1
+    recorder: RecorderStatusV1
+    request_ids: RequestIdsStatusV1
+    rules: RulesStatusV1
+    llm: LlmStatusV1
+    thresholds: ThresholdsV1
+
+
 def suggestion_v1(
     finding: Finding,
     *,

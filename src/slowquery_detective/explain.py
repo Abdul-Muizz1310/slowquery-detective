@@ -53,6 +53,7 @@ from slowquery_detective.core.scrub import scrub_plan
 from slowquery_detective.core.verdict import Finding, VerifySettings
 from slowquery_detective.logs import RateLimitedLog
 from slowquery_detective.pg_store import connect_args_for
+from slowquery_detective.settings import SlowquerySettings
 from slowquery_detective.store import StoreWriter
 from slowquery_detective.store_url import normalise_store_url
 from slowquery_detective.tagging import spawn_untagged
@@ -161,6 +162,19 @@ class ExplainOptions:
     job_timeout_s: float = 10.0
     cooldown_s: float = 60.0
     queue_size: int = 256
+
+    @classmethod
+    def of(cls, settings: SlowquerySettings) -> ExplainOptions:
+        url = settings.explain_url
+        return cls(
+            enabled=settings.explain_enabled,
+            url=None if url is None else url.get_secret_value(),
+            statement_timeout_ms=settings.explain_statement_timeout_ms,
+            lock_timeout_ms=settings.explain_lock_timeout_ms,
+            job_timeout_s=settings.explain_job_timeout_s,
+            cooldown_s=settings.explain_cooldown_s,
+            queue_size=settings.explain_queue_size,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +313,7 @@ class ExplainWorker:
         self._store = store
         self._service = service
         self._rules = tuple(rules)
+        self.rule_failures = 0
         self._rule_settings = rule_settings or RuleSettings()
         self._catalog = catalog or CatalogLookup(now=now)
         self.verifier = Verifier(verify_settings or VerifySettings(), now=now)
@@ -347,6 +362,10 @@ class ExplainWorker:
         """How many statements ended in each outcome since the process started."""
         return dict(self._outcomes)
 
+    @property
+    def rule_names(self) -> tuple[str, ...]:
+        return tuple(rule.name for rule in self._rules)
+
     def refuse(self) -> None:
         """Count a slow statement the runtime declined: a write, a locking read, or no syntax tree."""
         self._outcomes["refused_not_explainable"] += 1
@@ -387,7 +406,7 @@ class ExplainWorker:
             except (TimeoutError, asyncio.CancelledError):
                 pass
             except Exception:
-                _LOG.debug("slowquery.worker.stop_error", exc_info=True)
+                _LOG.debug("slowquery_detective.worker.stop_error", exc_info=True)
         self._summarize()
         await self.close()
 
@@ -411,7 +430,7 @@ class ExplainWorker:
                 self._queued.add(fid)
         if full:
             self._log.warning(
-                "slowquery.worker.queue_full", extra={"dropped_total": self._dropped_jobs}
+                "slowquery_detective.worker.queue_full", extra={"dropped_total": self._dropped_jobs}
             )
             return False
         loop = self._loop
@@ -476,7 +495,7 @@ class ExplainWorker:
                 self._settle("other")
             raise
         except Exception:
-            self._log.error("slowquery.worker.process_error", exc_info=True)
+            self._log.error("slowquery_detective.worker.process_error", exc_info=True)
         finally:
             self._processed_jobs += 1
         self._summarize_if_due()
@@ -559,13 +578,15 @@ class ExplainWorker:
                 self._service, fp.id, result.stored_plan, result.plan.total_cost, confirmed_at
             )
         except Exception:
-            self._log.error("slowquery.worker.store_upsert_plan_error", exc_info=True)
+            self._log.error("slowquery_detective.worker.store_upsert_plan_error", exc_info=True)
 
         try:
             # Also when nothing was found: advice of an earlier plan must not stay.
             await self._store.replace_plan_suggestions(self._service, fp.id, findings, confirmed_at)
         except Exception:
-            self._log.error("slowquery.worker.store_insert_suggestions_error", exc_info=True)
+            self._log.error(
+                "slowquery_detective.worker.store_insert_suggestions_error", exc_info=True
+            )
 
     async def _ask_model(
         self, explainer: ExplainerCallable, job: ExplainJob, result: _Explained
@@ -591,7 +612,9 @@ class ExplainWorker:
                 )
         except Exception as exc:
             # The class only: a driver message can quote a parameter.
-            self._log.error("slowquery.worker.explainer_error", extra={"error": type(exc).__name__})
+            self._log.error(
+                "slowquery_detective.worker.explainer_error", extra={"error": type(exc).__name__}
+            )
             return ()
 
     @asynccontextmanager
@@ -652,17 +675,19 @@ class ExplainWorker:
             ),
             self._rules,
         )
-        log_rule_failures(self._log, result)
+        self.rule_failures += log_rule_failures(self._log, result)
         return result.suggestions
 
 
-def log_rule_failures(log: RateLimitedLog, result: RuleResult) -> None:
+def log_rule_failures(log: RateLimitedLog, result: RuleResult) -> int:
+    """Log each failure, at most once a minute per rule; return how many there were."""
     for failure in result.failures:
         log.warning(
             "slowquery_detective.rules.failure",
             key=failure.rule_name,
             extra={"rule_name": failure.rule_name, "error": failure.error},
         )
+    return len(result.failures)
 
 
 def _running_on(loop: asyncio.AbstractEventLoop) -> bool:
