@@ -8,7 +8,7 @@ order: 0
 Each release lists its breaking changes first. Versions follow [Semantic Versioning](https://semver.org/):
 before 1.0, a minor release may break the public API.
 
-## 0.3.0rc1 - 2026-12-28
+## 0.3.0rc1 - 2026-12-29
 
 A release candidate. Suggested indexes are now checked against the planner before you see them, request ids
 count only when you trust the caller, and the core runs without a web framework.
