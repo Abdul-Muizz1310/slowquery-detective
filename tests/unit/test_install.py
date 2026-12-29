@@ -9,6 +9,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from importlib import metadata
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -626,7 +627,7 @@ async def test_05_install_after_the_app_started_raises(engine: AsyncEngine) -> N
 def test_public_surface() -> None:
     import slowquery_detective as sd
 
-    assert sd.__version__ == "0.2.1"
+    assert sd.__version__ == metadata.version("slowquery-detective")
     assert set(sd.__all__) == {
         "Detective",
         "InMemoryStoreWriter",
