@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
 
-TEXT = (Path(__file__).resolve().parents[2] / "CHANGELOG.md").read_text(encoding="utf-8")
+ROOT = Path(__file__).resolve().parents[2]
+TEXT = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 REPOSITORY = "https://github.com/Abdul-Muizz1310/slowquery-detective"
 ENTRY = TEXT.split("\n## ")[1]
 PARTS = {
@@ -24,6 +26,12 @@ def test_REL_07_every_release_heading_has_one_form() -> None:
     assert TEXT.startswith("# Changelog\n")
     assert "Unreleased" not in TEXT
     assert not re.search(r"^ {0,3}\[[^\]]+\]:", TEXT, re.MULTILINE)
+
+
+def test_REL_06_the_newest_entry_is_the_version_of_the_package() -> None:
+    """The release takes its notes from the entry, so the two move together."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert ENTRY.split(" - ")[0] == project["version"]
 
 
 def test_REL_07_every_link_is_absolute() -> None:
